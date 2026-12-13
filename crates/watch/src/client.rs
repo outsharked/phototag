@@ -3,6 +3,20 @@ use std::path::Path;
 use anyhow::{bail, Context, Result};
 use phototag_common::TagResponse;
 
+/// phototag-server refused the image itself (HTTP 422, e.g. a format it
+/// can't decode). Retrying won't help; the file is marked `skipped`.
+#[derive(Debug)]
+pub struct UnprocessableImage(pub String);
+
+impl std::fmt::Display for UnprocessableImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "phototag-server can't process this image: {}", self.0)
+    }
+}
+
+impl std::error::Error for UnprocessableImage {}
+
+#[derive(Clone)]
 pub struct TaggerClient {
     http: reqwest::Client,
     server_url: String,
@@ -33,6 +47,10 @@ impl TaggerClient {
             .await
             .with_context(|| format!("POST {url}"))?;
 
+        if response.status() == reqwest::StatusCode::UNPROCESSABLE_ENTITY {
+            let body = response.text().await.unwrap_or_default();
+            return Err(UnprocessableImage(body).into());
+        }
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
@@ -57,7 +75,8 @@ fn content_type_for(path: &Path) -> &'static str {
     {
         "jpg" | "jpeg" => "image/jpeg",
         "png" => "image/png",
-        "tiff" => "image/tiff",
+        "tif" | "tiff" => "image/tiff",
+        "webp" => "image/webp",
         "heic" => "image/heic",
         _ => "application/octet-stream",
     }

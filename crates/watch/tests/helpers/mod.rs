@@ -28,6 +28,23 @@ pub async fn spawn_mock_phototag_server(keywords: &[&str]) -> String {
     format!("http://{addr}")
 }
 
+/// Starts a mock `phototag-server` whose `POST /tag` always answers with
+/// `status` and `body` (for failure and 422 cases).
+pub async fn spawn_mock_phototag_server_status(status: u16, body: &str) -> String {
+    let body = body.to_string();
+    let app = Router::new().route(
+        "/tag",
+        post(move || {
+            let body = body.clone();
+            async move { (axum::http::StatusCode::from_u16(status).unwrap(), body) }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("local_addr");
+    tokio::spawn(async move { axum::serve(listener, app).await.expect("serve mock") });
+    format!("http://{addr}")
+}
+
 /// Starts a tiny axum server mimicking an OpenAI-compatible
 /// `/chat/completions` endpoint, always replying with `content`.
 pub async fn spawn_mock_gateway(content: &str) -> String {

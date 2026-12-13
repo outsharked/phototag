@@ -15,5 +15,13 @@ path = "/path/to/pictures"
 # path = "/path/to/other/photos"
 
 [watch]
-extensions = ["jpg", "jpeg", "png", "tiff", "heic"]
+extensions = ["jpg", "jpeg", "png", "tif", "tiff", "webp", "heic"]
 debounce_ms = 2000
+
+# Used by `phototag-watch --serve` (the long-running service with the web UI).
+[service]
+index_path = "/data/phototag-index.db"   # SQLite cache; rebuildable from the files
+cache_dir = "/data/cache"                # thumbnails; keep on local disk
+listen_addr = "0.0.0.0:8081"
+scan_interval_secs = 86400               # rescan roots for new/changed files daily
+max_attempts = 3                         # per file, before it stays "failed"

@@ -1,0 +1,202 @@
+mod helpers;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use helpers::{spawn_mock_phototag_server, spawn_mock_phototag_server_status};
+use phototag_watch::config::{RootConfig, WatchSettings};
+use phototag_watch::exif::{self, ExifTool};
+use phototag_watch::index::{Index, Source, Status};
+use phototag_watch::pipeline::rejected_keyword;
+use phototag_watch::service::{RuntimeSettings, Service, WorkResult};
+
+fn photo(dir: &Path, name: &str) -> PathBuf {
+    let path = dir.join(name);
+    image::RgbImage::new(4, 4)
+        .save(&path)
+        .expect("save test image");
+    path
+}
+
+fn service(root: &Path, server_url: String, paused: bool) -> Arc<Service> {
+    let settings = RuntimeSettings {
+        roots: vec![RootConfig {
+            name: "pictures".into(),
+            path: root.to_path_buf(),
+        }],
+        watch: WatchSettings::default(),
+        scan_interval: Duration::from_secs(3600),
+        max_attempts: 2,
+        server_url,
+    };
+    Service::new(
+        Arc::new(Index::open_in_memory().unwrap()),
+        ExifTool::new(),
+        settings,
+        paused,
+    )
+}
+
+#[tokio::test]
+async fn scan_then_tag_writes_file_and_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = photo(dir.path(), "a.jpg");
+    photo(dir.path(), "b.png");
+    std::fs::write(dir.path().join("notes.txt"), "not a photo").unwrap();
+    exif::write_keywords(&a, &["Holiday".to_string()])
+        .await
+        .unwrap();
+
+    let svc = service(
+        dir.path(),
+        spawn_mock_phototag_server(&["beach", "dog"]).await,
+        false,
+    );
+    let summary = svc.scan_all().await.unwrap();
+    assert_eq!((summary.seen, summary.new_or_changed), (2, 2));
+    assert_eq!(svc.status().unwrap().counts.pending, 2);
+
+    assert_eq!(svc.work_one().await.unwrap(), WorkResult::Tagged);
+    assert_eq!(svc.work_one().await.unwrap(), WorkResult::Tagged);
+    assert_eq!(svc.work_one().await.unwrap(), WorkResult::Idle);
+
+    let on_disk = exif::read_keywords(&a).await.unwrap();
+    assert_eq!(&on_disk[..3], &["Holiday", "beach", "dog"]);
+    assert!(on_disk[3].starts_with("phototag:v"));
+
+    let page = svc.index.search("holiday", None, 0, 10).unwrap();
+    let row = &page.items[0];
+    assert_eq!(row.status, Status::Tagged);
+    let sources: Vec<_> = row.keywords.iter().map(|k| k.source).collect();
+    assert_eq!(sources, vec![Source::Existing, Source::Ai, Source::Ai]);
+    assert_eq!(svc.status().unwrap().tagged_last_hour, 2);
+
+    // phototag's own writes don't count as changes on the next scan.
+    let again = svc.scan_all().await.unwrap();
+    assert_eq!((again.seen, again.new_or_changed), (2, 0));
+}
+
+#[tokio::test]
+async fn failures_are_retried_then_left_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    photo(dir.path(), "a.jpg");
+    let svc = service(
+        dir.path(),
+        spawn_mock_phototag_server_status(502, "gateway down").await,
+        false,
+    );
+    svc.scan_all().await.unwrap();
+
+    assert_eq!(svc.work_one().await.unwrap(), WorkResult::Failed);
+    assert_eq!(svc.work_one().await.unwrap(), WorkResult::Failed);
+    // max_attempts = 2: nothing left to try.
+    assert_eq!(svc.work_one().await.unwrap(), WorkResult::Idle);
+    let failures = svc.index.failures(0, 10).unwrap();
+    assert_eq!(failures.total, 1);
+    assert!(failures.items[0]
+        .last_error
+        .as_deref()
+        .unwrap()
+        .contains("gateway down"));
+
+    let id = failures.items[0].id;
+    svc.index.retry(id).unwrap();
+    assert_eq!(svc.work_one().await.unwrap(), WorkResult::Failed);
+}
+
+#[tokio::test]
+async fn refused_images_are_skipped_not_retried() {
+    let dir = tempfile::tempdir().unwrap();
+    photo(dir.path(), "a.jpg");
+    let svc = service(
+        dir.path(),
+        spawn_mock_phototag_server_status(422, "can't decode").await,
+        false,
+    );
+    svc.scan_all().await.unwrap();
+    assert_eq!(svc.work_one().await.unwrap(), WorkResult::Skipped);
+    assert_eq!(svc.work_one().await.unwrap(), WorkResult::Idle);
+    assert_eq!(svc.status().unwrap().counts.skipped, 1);
+}
+
+#[tokio::test]
+async fn retag_keeps_rejected_keywords_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = photo(dir.path(), "a.jpg");
+    exif::write_keywords(
+        &a,
+        &[
+            "beach".to_string(),
+            rejected_keyword("gravel"),
+            "phototag:v0.0.1".to_string(),
+        ],
+    )
+    .await
+    .unwrap();
+    let svc = service(
+        dir.path(),
+        spawn_mock_phototag_server(&["gravel", "shoreline"]).await,
+        false,
+    );
+    svc.scan_all().await.unwrap();
+    let id = svc.index.search("beach", None, 0, 1).unwrap().items[0].id;
+    svc.index.request_retag(id).unwrap();
+    assert_eq!(svc.work_one().await.unwrap(), WorkResult::Tagged);
+    let on_disk = exif::read_keywords(&a).await.unwrap();
+    assert!(on_disk.contains(&"shoreline".to_string()));
+    assert!(!on_disk.contains(&"gravel".to_string()));
+    assert!(on_disk.contains(&"phototag:rejected:gravel".to_string()));
+}
+
+#[tokio::test]
+async fn missing_root_is_not_pruned_but_deleted_files_are() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = photo(dir.path(), "a.jpg");
+    photo(dir.path(), "b.jpg");
+    let svc = service(
+        dir.path(),
+        spawn_mock_phototag_server(&["x", "y"]).await,
+        false,
+    );
+    svc.scan_all().await.unwrap();
+    assert_eq!(svc.status().unwrap().counts.total(), 2);
+
+    std::fs::remove_file(&a).unwrap();
+    assert_eq!(svc.scan_all().await.unwrap().removed, 1);
+    assert_eq!(svc.status().unwrap().counts.total(), 1);
+
+    // An unmounted share must not empty the index.
+    let mut settings = svc.settings();
+    settings.roots[0].path = dir.path().join("not-mounted");
+    svc.set_settings(settings);
+    assert_eq!(svc.scan_all().await.unwrap().removed, 0);
+    assert_eq!(svc.status().unwrap().counts.total(), 1);
+}
+
+#[tokio::test]
+async fn paused_worker_waits_until_resumed() {
+    let dir = tempfile::tempdir().unwrap();
+    photo(dir.path(), "a.jpg");
+    let svc = service(
+        dir.path(),
+        spawn_mock_phototag_server(&["x", "y"]).await,
+        true,
+    );
+    svc.scan_all().await.unwrap();
+    tokio::spawn(svc.clone().run_worker());
+
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(svc.status().unwrap().counts.pending, 1);
+
+    svc.resume();
+    let mut tagged = false;
+    for _ in 0..50 {
+        if svc.status().unwrap().counts.tagged == 1 {
+            tagged = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(tagged, "worker did not tag after resume");
+}

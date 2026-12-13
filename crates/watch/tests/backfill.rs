@@ -28,6 +28,7 @@ async fn backfill_tags_untagged_files_across_multiple_roots() {
     std::fs::write(&ignored, b"not an image").unwrap();
 
     let config = Config {
+        service: Default::default(),
         server_url: "unused-in-this-test".into(),
         roots: vec![
             RootConfig {
@@ -60,6 +61,7 @@ async fn backfill_can_be_restricted_to_a_single_named_root() {
     let photo_b = make_test_jpeg(root_b.path(), "b.jpg");
 
     let config = Config {
+        service: Default::default(),
         server_url: "unused-in-this-test".into(),
         roots: vec![
             RootConfig {
@@ -92,6 +94,7 @@ async fn backfill_errors_when_only_root_names_a_nonexistent_root() {
     make_test_jpeg(root_a.path(), "a.jpg");
 
     let config = Config {
+        service: Default::default(),
         server_url: "unused-in-this-test".into(),
         roots: vec![RootConfig {
             name: "a".into(),
@@ -118,6 +121,7 @@ async fn backfill_survives_a_root_with_a_nonexistent_path() {
     let photo_good = make_test_jpeg(root_good.path(), "good.jpg");
 
     let config = Config {
+        service: Default::default(),
         server_url: "unused-in-this-test".into(),
         roots: vec![
             RootConfig {
@@ -150,6 +154,7 @@ async fn backfill_reindexes_outdated_files_only_when_requested() {
         .unwrap();
 
     let config = Config {
+        service: Default::default(),
         server_url: "unused-in-this-test".into(),
         roots: vec![RootConfig {
             name: "root".into(),

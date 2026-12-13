@@ -2,16 +2,31 @@
 use std::path::PathBuf;
 
 use clap::Parser;
-use phototag_watch::{backfill, client::TaggerClient, config, watcher};
+use std::sync::Arc;
+use std::time::Duration;
 
-/// Watches configured photo library roots and tags new images, or
-/// (with --backfill) walks them once instead of watching.
+use phototag_watch::{
+    backfill, client::TaggerClient, config, exif::ExifTool, index::Index, service, watcher,
+};
+
+/// Tags images in the configured photo library roots: as a long-running
+/// service with a web UI (--serve), by watching for new files (the default),
+/// or with one walk of the roots (--backfill).
 #[derive(Debug, Parser)]
 #[command(name = "phototag-watch")]
 struct Cli {
     /// Path to the phototag-watch TOML config file.
     #[arg(long, default_value = "phototag-watch.toml")]
     config: PathBuf,
+
+    /// Run the service: scan the roots on a schedule, tag queued files, and
+    /// serve the web UI (see the [service] config section).
+    #[arg(long, conflicts_with = "backfill")]
+    serve: bool,
+
+    /// With --serve, start with the worker paused.
+    #[arg(long)]
+    paused: bool,
 
     /// Walk the configured roots once instead of watching.
     #[arg(long)]
@@ -39,6 +54,23 @@ async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let config = config::load_config(&cli.config)?;
     let client = TaggerClient::new(config.server_url.clone());
+
+    if cli.serve {
+        let index = Arc::new(Index::open(&config.service.index_path)?);
+        let settings = service::RuntimeSettings {
+            roots: config.roots.clone(),
+            watch: config.watch.clone(),
+            scan_interval: Duration::from_secs(config.service.scan_interval_secs),
+            max_attempts: config.service.max_attempts,
+            server_url: config.server_url.clone(),
+        };
+        let svc = service::Service::new(index, ExifTool::new(), settings, cli.paused);
+        tokio::spawn(svc.clone().run_scheduler());
+        tokio::spawn(svc.clone().run_worker());
+        tracing::info!("phototag-watch service running");
+        tokio::signal::ctrl_c().await?;
+        return Ok(());
+    }
 
     if cli.backfill {
         backfill::run_backfill(

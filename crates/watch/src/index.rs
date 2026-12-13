@@ -317,6 +317,16 @@ impl Index {
         Ok(id)
     }
 
+    /// Records a file's new size and mtime after phototag itself wrote to it,
+    /// so the next scan doesn't treat its own write as a change.
+    pub fn update_stat(&self, id: i64, size: u64, mtime: i64) -> Result<()> {
+        self.conn().execute(
+            "UPDATE files SET size = ?2, mtime = ?3 WHERE id = ?1",
+            params![id, size as i64, mtime],
+        )?;
+        Ok(())
+    }
+
     /// Removes files under `root` that a completed scan `scan_id` didn't see.
     pub fn prune_unseen(&self, root: &str, scan_id: i64) -> Result<usize> {
         let conn = self.conn();

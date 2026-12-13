@@ -10,6 +10,36 @@ pub struct Config {
     pub roots: Vec<RootConfig>,
     #[serde(default)]
     pub watch: WatchSettings,
+    #[serde(default)]
+    pub service: ServiceSettings,
+}
+
+/// Settings for `--serve` (the long-running service with the web UI).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct ServiceSettings {
+    /// SQLite index (a rebuildable cache of what's on disk).
+    pub index_path: PathBuf,
+    /// Thumbnail/preview cache. Keep it on local disk, not the photo share.
+    pub cache_dir: PathBuf,
+    /// Address the web UI listens on.
+    pub listen_addr: String,
+    /// Seconds between scans of the roots for new or changed files.
+    pub scan_interval_secs: u64,
+    /// Attempts per file before it stays `failed` (until retried by hand).
+    pub max_attempts: i64,
+}
+
+impl Default for ServiceSettings {
+    fn default() -> Self {
+        ServiceSettings {
+            index_path: "phototag-index.db".into(),
+            cache_dir: "phototag-cache".into(),
+            listen_addr: "0.0.0.0:8081".into(),
+            scan_interval_secs: 24 * 60 * 60,
+            max_attempts: 3,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -32,7 +62,9 @@ impl Default for WatchSettings {
                 "jpg".into(),
                 "jpeg".into(),
                 "png".into(),
+                "tif".into(),
                 "tiff".into(),
+                "webp".into(),
                 "heic".into(),
             ],
             debounce_ms: 2000,
