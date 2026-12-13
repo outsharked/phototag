@@ -28,12 +28,12 @@ walkdir = "2"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 askama = "0.16.1"
 axum = "0.8"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff", "webp"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 
 [dev-dependencies]
 phototag-server = { path = "../server" }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

@@ -16,10 +16,11 @@ pub struct Ui {
     pub service: Arc<Service>,
     pub http: reqwest::Client,
     _dir: tempfile::TempDir,
+    _cache: tempfile::TempDir,
 }
 
 pub fn photo(dir: &Path, name: &str) {
-    image::RgbImage::new(4, 4)
+    image::RgbImage::new(400, 300)
         .save(dir.join(name))
         .expect("save test image");
 }
@@ -48,9 +49,8 @@ pub async fn ui(n: usize) -> Ui {
         false,
     );
     service.scan_all().await.unwrap();
-    let app = router(WebState {
-        service: service.clone(),
-    });
+    let cache = tempfile::tempdir().unwrap();
+    let app = router(WebState::new(service.clone(), cache.path().to_path_buf()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -59,6 +59,7 @@ pub async fn ui(n: usize) -> Ui {
         service,
         http: reqwest::Client::new(),
         _dir: dir,
+        _cache: cache,
     }
 }
 
@@ -145,4 +146,23 @@ async fn status_fragment_and_assets_are_served() {
     assert_eq!(status, 200);
     assert!(js.starts_with("var htmx"));
     assert_eq!(ui.get("/assets/style.css").await.0, 200);
+}
+
+#[tokio::test]
+async fn thumbnails_by_id_only() {
+    let ui = ui(1).await;
+    let id = ui.service.index.search("", None, 0, 1).unwrap().items[0].id;
+    let r = ui
+        .http
+        .get(format!("{}/thumb/{id}", ui.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.headers()["content-type"], "image/jpeg");
+    let img = image::load_from_memory(&r.bytes().await.unwrap()).unwrap();
+    assert_eq!(img.width(), 320);
+    assert_eq!(ui.get(&format!("/preview/{id}")).await.0, 200);
+    assert_eq!(ui.get("/thumb/9999").await.0, 404);
+    assert_eq!(ui.get("/thumb/..%2Fetc%2Fpasswd").await.0, 400);
 }

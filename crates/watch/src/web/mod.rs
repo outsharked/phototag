@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use askama::Template;
 use axum::{
-    extract::State,
+    extract::{Path, State},
     http::{header, StatusCode},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
@@ -17,11 +17,24 @@ use crate::index::{now, Event};
 use crate::service::Service;
 
 mod format;
+mod thumbs;
 pub use format::{ago, duration};
+use thumbs::{Kind, Thumbnailer, PLACEHOLDER_SVG};
 
 #[derive(Clone)]
 pub struct WebState {
     pub service: Arc<Service>,
+    thumbs: Arc<Thumbnailer>,
+}
+
+impl WebState {
+    /// `cache_dir` holds generated thumbnails and previews.
+    pub fn new(service: Arc<Service>, cache_dir: std::path::PathBuf) -> WebState {
+        WebState {
+            service,
+            thumbs: Arc::new(Thumbnailer::new(cache_dir)),
+        }
+    }
 }
 
 pub fn router(state: WebState) -> Router {
@@ -31,6 +44,8 @@ pub fn router(state: WebState) -> Router {
         .route("/pause", post(pause))
         .route("/resume", post(resume))
         .route("/scan", post(scan))
+        .route("/thumb/{id}", get(thumb))
+        .route("/preview/{id}", get(preview))
         .route("/assets/htmx.min.js", get(htmx_js))
         .route("/assets/style.css", get(style_css))
         .with_state(state)
@@ -202,6 +217,54 @@ async fn scan(State(st): State<WebState>) -> WebResult<Html<String>> {
     // Give the scheduler a moment to flag the scan as running.
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
     status_fragment(State(st)).await
+}
+
+// ---------- thumbnails ----------
+
+async fn thumb(State(st): State<WebState>, Path(id): Path<i64>) -> WebResult<Response> {
+    image_response(&st, Kind::Thumb, id).await
+}
+
+async fn preview(State(st): State<WebState>, Path(id): Path<i64>) -> WebResult<Response> {
+    image_response(&st, Kind::Preview, id).await
+}
+
+/// Only ids from the index are accepted; the browser never names a path.
+async fn image_response(st: &WebState, kind: Kind, id: i64) -> WebResult<Response> {
+    let Some(file) = st.service.index.file(id)? else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    match st
+        .thumbs
+        .get(
+            kind,
+            id,
+            std::path::Path::new(&file.path),
+            file.mtime,
+            file.size,
+        )
+        .await
+    {
+        Ok(bytes) => Ok((
+            [
+                (header::CONTENT_TYPE, "image/jpeg"),
+                (header::CACHE_CONTROL, "private, max-age=3600"),
+            ],
+            bytes,
+        )
+            .into_response()),
+        Err(e) => {
+            tracing::debug!(path = file.path, "no thumbnail: {e:#}");
+            Ok((
+                [
+                    (header::CONTENT_TYPE, "image/svg+xml"),
+                    (header::CACHE_CONTROL, "no-cache"),
+                ],
+                PLACEHOLDER_SVG,
+            )
+                .into_response())
+        }
+    }
 }
 
 // ---------- static assets ----------
