@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}Config{% endblock %}
+{% block content %}
+<h1>Config</h1>
+{% if !errors.is_empty() %}
+<div class="card bad"><strong>Not saved:</strong><ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul></div>
+{% endif %}
+{% if let Some(m) = message %}<div class="card">{{ m }}</div>{% endif %}
+<form method="post" action="/config" class="card">
+  <table>
+    <tr>
+      <th style="width:12rem">Library roots<div class="muted">{{ src.roots }}</div></th>
+      <td><textarea name="roots" rows="4" style="width:100%; font:13px ui-monospace, monospace">{{ form.roots }}</textarea>
+        <div class="muted">One per line: <code>name = /absolute/path</code>. Changing roots starts a scan; files under a removed root leave the index (the files themselves are untouched).</div></td>
+    </tr>
+    <tr>
+      <th>File extensions<div class="muted">{{ src.extensions }}</div></th>
+      <td><input type="text" name="extensions" value="{{ form.extensions }}" style="width:100%"></td>
+    </tr>
+    <tr>
+      <th>Scan every<div class="muted">{{ src.scan_interval }}</div></th>
+      <td><input type="number" name="scan_interval_hours" value="{{ form.scan_interval_hours }}" step="any" min="0.1" style="width:7rem"> hours</td>
+    </tr>
+    <tr>
+      <th>Attempts per file<div class="muted">{{ src.max_attempts }}</div></th>
+      <td><input type="number" name="max_attempts" value="{{ form.max_attempts }}" min="1" max="20" style="width:7rem">
+        <span class="muted">before a file stays failed until retried by hand</span></td>
+    </tr>
+    <tr>
+      <th>phototag-server URL<div class="muted">{{ src.server_url }}</div></th>
+      <td><input type="text" name="server_url" value="{{ form.server_url }}" style="width:100%"></td>
+    </tr>
+  </table>
+  <div class="row" style="margin-top:1rem">
+    <button class="primary" type="submit">Save</button>
+    {% if has_overrides %}<button type="submit" formaction="/config/reset">Reset all to the config file</button>{% endif %}
+  </div>
+</form>
+<div class="card">
+  <h2 style="margin-top:0">phototag-server</h2>
+  {% match server %}
+  {% when Ok(info) %}
+  <table>
+    <tr><th style="width:12rem">Model</th><td><code>{{ info.model }}</code></td></tr>
+    <tr><th>Longest edge sent</th><td>{% if info.max_edge == 0 %}original size{% else %}{{ info.max_edge }} px{% endif %}</td></tr>
+    <tr><th>Prompt</th><td>{{ info.prompt }}</td></tr>
+  </table>
+  <p class="muted">Set in phototag-server's environment; read-only here.</p>
+  {% when Err(e) %}
+  <p class="bad">Can't reach phototag-server: {{ e }}</p>
+  {% endmatch %}
+</div>
+{% endblock %}

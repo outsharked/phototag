@@ -42,7 +42,7 @@ impl Default for ServiceSettings {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
 pub struct RootConfig {
     pub name: String,
     pub path: PathBuf,

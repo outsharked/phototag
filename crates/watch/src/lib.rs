@@ -5,5 +5,6 @@ pub mod exif;
 pub mod index;
 pub mod pipeline;
 pub mod service;
+pub mod settings;
 pub mod watcher;
 pub mod web;

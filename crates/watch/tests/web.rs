@@ -394,3 +394,82 @@ async fn multi_word_chip_links_to_phrase_search() {
     let (_, body) = ui.get("/search?q=%22sea%20view%22").await;
     assert!(body.contains("1 photo."));
 }
+
+fn config_form<'a>(roots: &'a str, url: &'a str) -> Vec<(&'a str, &'a str)> {
+    vec![
+        ("roots", roots),
+        ("extensions", "jpg, png"),
+        ("scan_interval_hours", "24"),
+        ("max_attempts", "3"),
+        ("server_url", url),
+    ]
+}
+
+#[tokio::test]
+async fn config_page_validates_and_keeps_input() {
+    let ui = ui(1).await;
+    let (status, page) = ui.get("/config").await;
+    assert_eq!(status, 200);
+    assert!(page.contains("from the config file"));
+    assert!(!page.contains("changed here"));
+    // The mock server has no /config.
+    assert!(page.contains("Can't reach phototag-server"));
+
+    let (_, page) = ui
+        .post("/config", &config_form("pics = /no/such/dir", "not-a-url"))
+        .await;
+    assert!(page.contains("Not saved"));
+    assert!(page.contains("/no/such/dir"), "typed input is kept");
+    assert!(
+        page.contains("isn&#39;t a directory") || page.contains("isn&#x27;t a directory"),
+        "{page}"
+    );
+    assert!(
+        ui.service.settings().roots[0].path.exists(),
+        "nothing applied"
+    );
+}
+
+#[tokio::test]
+async fn config_change_of_root_is_scanned_and_reset_restores() {
+    let ui = ui(2).await;
+    let other = tempfile::tempdir().unwrap();
+    photo(other.path(), "x.jpg");
+    tokio::spawn(ui.service.clone().run_scheduler());
+    let url = ui.service.settings().server_url;
+
+    let roots = format!("scans = {}", other.path().display());
+    let (_, page) = ui.post("/config", &config_form(&roots, &url)).await;
+    assert!(page.contains("Saved."), "{page}");
+    assert!(page.contains("changed here"));
+
+    // The scheduler rescans: the new root's file arrives, the old root's leave.
+    let mut ok = false;
+    for _ in 0..50 {
+        let all = ui.service.index.search("", None, 0, 10).unwrap();
+        if all.total == 1 && all.items[0].path.ends_with("x.jpg") {
+            ok = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(ok, "new root was not scanned");
+
+    let (_, page) = ui.post("/config/reset", &[]).await;
+    assert!(page.contains("Back to the config file"));
+    assert!(!page.contains("changed here"));
+    assert_eq!(ui.service.settings().roots[0].name, "pictures");
+}
+
+#[tokio::test]
+async fn config_page_shows_server_info() {
+    let ui = ui(1).await;
+    let gateway = helpers::spawn_mock_gateway("x, y").await;
+    let server = helpers::spawn_phototag_server(gateway).await;
+    let mut s = ui.service.settings();
+    s.server_url = server;
+    ui.service.set_settings(s);
+    let (_, page) = ui.get("/config").await;
+    assert!(page.contains("<code>test-model</code>"), "{page}");
+    assert!(page.contains("1280 px"));
+}

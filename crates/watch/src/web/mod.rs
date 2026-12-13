@@ -15,6 +15,7 @@ use axum::{
 
 use crate::index::{now, Event, FileRow, Page};
 use crate::service::Service;
+use crate::settings::{Overrides, SettingsForm};
 
 mod format;
 mod thumbs;
@@ -44,6 +45,8 @@ pub fn router(state: WebState) -> Router {
         .route("/pause", post(pause))
         .route("/resume", post(resume))
         .route("/scan", post(scan))
+        .route("/config", get(config_page).post(save_config))
+        .route("/config/reset", post(reset_config))
         .route("/history", get(history))
         .route("/search", get(search))
         .route("/retry/{id}", post(retry))
@@ -447,6 +450,108 @@ async fn search(
         statuses,
         q: query,
     })
+}
+
+// ---------- config ----------
+
+pub struct Sources {
+    pub roots: &'static str,
+    pub extensions: &'static str,
+    pub scan_interval: &'static str,
+    pub max_attempts: &'static str,
+    pub server_url: &'static str,
+}
+
+#[derive(Template)]
+#[template(path = "config.html")]
+struct ConfigPage {
+    nav: &'static str,
+    form: SettingsForm,
+    src: Sources,
+    has_overrides: bool,
+    errors: Vec<String>,
+    message: Option<&'static str>,
+    server: Result<phototag_common::ServerInfo, String>,
+}
+
+async fn server_info(url: &str) -> Result<phototag_common::ServerInfo, String> {
+    let fetch = async {
+        let r = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(3))
+            .build()?
+            .get(format!("{}/config", url.trim_end_matches('/')))
+            .send()
+            .await?
+            .error_for_status()?;
+        r.json::<phototag_common::ServerInfo>().await
+    };
+    fetch.await.map_err(|e| e.to_string())
+}
+
+async fn config_view(
+    st: &WebState,
+    form: SettingsForm,
+    errors: Vec<String>,
+    message: Option<&'static str>,
+) -> WebResult<Html<String>> {
+    let base = st.service.base_settings();
+    let current = st.service.settings();
+    let o = Overrides::diff(base, &current);
+    let src = |changed: bool| {
+        if changed {
+            "changed here"
+        } else {
+            "from the config file"
+        }
+    };
+    render(ConfigPage {
+        nav: "config",
+        src: Sources {
+            roots: src(o.roots.is_some()),
+            extensions: src(o.extensions.is_some()),
+            scan_interval: src(o.scan_interval_secs.is_some()),
+            max_attempts: src(o.max_attempts.is_some()),
+            server_url: src(o.server_url.is_some()),
+        },
+        has_overrides: o != Overrides::default(),
+        server: server_info(&current.server_url).await,
+        form,
+        errors,
+        message,
+    })
+}
+
+async fn config_page(State(st): State<WebState>) -> WebResult<Html<String>> {
+    let form = SettingsForm::from_settings(&st.service.settings());
+    config_view(&st, form, Vec::new(), None).await
+}
+
+async fn save_config(
+    State(st): State<WebState>,
+    axum::Form(form): axum::Form<SettingsForm>,
+) -> WebResult<Html<String>> {
+    match form.validate(st.service.base_settings()) {
+        Ok(wanted) => {
+            st.service.save_settings(wanted)?;
+            let form = SettingsForm::from_settings(&st.service.settings());
+            config_view(&st, form, Vec::new(), Some("Saved.")).await
+        }
+        // Keep what was typed so it can be fixed.
+        Err(errors) => config_view(&st, form, errors, None).await,
+    }
+}
+
+async fn reset_config(State(st): State<WebState>) -> WebResult<Html<String>> {
+    st.service
+        .save_settings(st.service.base_settings().clone())?;
+    let form = SettingsForm::from_settings(&st.service.settings());
+    config_view(
+        &st,
+        form,
+        Vec::new(),
+        Some("Back to the config file's values."),
+    )
+    .await
 }
 
 // ---------- photo page ----------

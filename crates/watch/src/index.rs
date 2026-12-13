@@ -342,6 +342,25 @@ impl Index {
         Ok(ids.len())
     }
 
+    /// Removes files of roots that are no longer configured.
+    pub fn prune_other_roots(&self, roots: &[&str]) -> Result<usize> {
+        let conn = self.conn();
+        let placeholders = vec!["?"; roots.len()].join(",");
+        let filter = if roots.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE root NOT IN ({placeholders})")
+        };
+        conn.execute(
+            &format!("DELETE FROM file_fts WHERE rowid IN (SELECT id FROM files {filter})"),
+            rusqlite::params_from_iter(roots.iter()),
+        )?;
+        Ok(conn.execute(
+            &format!("DELETE FROM files {filter}"),
+            rusqlite::params_from_iter(roots.iter()),
+        )?)
+    }
+
     /// Files for the worker: re-tag requests first, then pending, then failed
     /// ones with attempts left, newest first within each.
     pub fn next_pending(&self, limit: i64, max_attempts: i64) -> Result<Vec<(i64, String)>> {

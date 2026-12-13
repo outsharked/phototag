@@ -16,6 +16,7 @@ use crate::config::{RootConfig, WatchSettings};
 use crate::exif::ExifTool;
 use crate::index::{now, Counts, Index, ScannedFile};
 use crate::pipeline::{is_phototag_keyword, merge_keywords, parse_rejected, rejected_keyword};
+use crate::settings::Overrides;
 
 /// Settings the service runs with. Built from the TOML config; the config
 /// page can change them at runtime.
@@ -82,6 +83,8 @@ pub enum WorkResult {
 pub struct Service {
     pub index: Arc<Index>,
     exif: ExifTool,
+    /// From the TOML config; UI overrides apply on top.
+    base: RuntimeSettings,
     settings: Mutex<RuntimeSettings>,
     state: Mutex<WorkerState>,
     wake_worker: Notify,
@@ -93,16 +96,26 @@ pub struct Service {
 }
 
 impl Service {
+    /// `settings` come from the TOML; overrides saved from the UI are loaded
+    /// from the index and applied on top.
     pub fn new(
         index: Arc<Index>,
         exif: ExifTool,
         settings: RuntimeSettings,
         paused: bool,
     ) -> Arc<Service> {
+        let effective = match Overrides::load(&index) {
+            Ok(o) => o.apply(&settings),
+            Err(e) => {
+                tracing::warn!("ignoring saved settings: {e:#}");
+                settings.clone()
+            }
+        };
         Arc::new(Service {
             index,
             exif,
-            settings: Mutex::new(settings),
+            base: settings,
+            settings: Mutex::new(effective),
             state: Mutex::new(WorkerState {
                 paused,
                 ..Default::default()
@@ -118,9 +131,30 @@ impl Service {
         self.settings.lock().unwrap().clone()
     }
 
+    /// The settings from the TOML config, before UI overrides.
+    pub fn base_settings(&self) -> &RuntimeSettings {
+        &self.base
+    }
+
+    /// Switches to `s` now. A change of roots or extensions starts a scan.
     pub fn set_settings(&self, s: RuntimeSettings) {
-        *self.settings.lock().unwrap() = s;
-        self.wake_scanner.notify_one();
+        let rescan = {
+            let mut cur = self.settings.lock().unwrap();
+            let rescan = cur.roots != s.roots || cur.watch.extensions != s.watch.extensions;
+            *cur = s;
+            rescan
+        };
+        if rescan {
+            self.wake_scanner.notify_one();
+        }
+    }
+
+    /// Saves `s` as overrides of the TOML config and switches to it.
+    pub fn save_settings(&self, s: RuntimeSettings) -> Result<()> {
+        Overrides::diff(&self.base, &s).save(&self.index)?;
+        self.index.log_event(None, "settings changed", None)?;
+        self.set_settings(s);
+        Ok(())
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, WorkerState> {
@@ -271,6 +305,8 @@ impl Service {
             }
             summary.removed += self.index.prune_unseen(&root.name, scan_id)? as u64;
         }
+        let names: Vec<&str> = settings.roots.iter().map(|r| r.name.as_str()).collect();
+        summary.removed += self.index.prune_other_roots(&names)? as u64;
         Ok(summary)
     }
 
