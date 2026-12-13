@@ -10,6 +10,36 @@ use crate::exif;
 /// indexed, e.g. `phototag:v0.1.0`.
 const MARKER_PREFIX: &str = "phototag:v";
 
+/// Prefix of a keyword recording that a user removed an AI keyword, e.g.
+/// `phototag:rejected:gravel`. Kept in the file (the source of truth) so a
+/// later re-tag never adds the keyword back, even after the index is rebuilt.
+pub const REJECTED_PREFIX: &str = "phototag:rejected:";
+
+/// The rejection keyword for `kw` (stored lowercase).
+pub fn rejected_keyword(kw: &str) -> String {
+    format!("{REJECTED_PREFIX}{}", kw.trim().to_lowercase())
+}
+
+/// The rejected keyword inside a `phototag:rejected:...` entry, if `kw` is one.
+pub fn parse_rejected(kw: &str) -> Option<&str> {
+    kw.strip_prefix(REJECTED_PREFIX).filter(|r| !r.is_empty())
+}
+
+/// Every keyword a file's rejection entries name, lowercased.
+pub fn rejected_set(keywords: &[String]) -> HashSet<String> {
+    keywords
+        .iter()
+        .filter_map(|k| parse_rejected(k))
+        .map(|r| r.to_lowercase())
+        .collect()
+}
+
+/// True for phototag's own bookkeeping keywords (version marker or
+/// rejection), which the UI hides.
+pub fn is_phototag_keyword(kw: &str) -> bool {
+    is_phototag_marker(kw) || parse_rejected(kw).is_some()
+}
+
 #[derive(Debug)]
 pub enum TagOutcome {
     Tagged(Vec<String>),
@@ -68,7 +98,7 @@ fn parse_marker(kw: &str) -> Option<semver::Version> {
 }
 
 /// True if `kw` is a genuine `phototag:v{semver}` marker. See `parse_marker`.
-fn is_phototag_marker(kw: &str) -> bool {
+pub fn is_phototag_marker(kw: &str) -> bool {
     parse_marker(kw).is_some()
 }
 
@@ -81,10 +111,12 @@ fn find_phototag_marker(keywords: &[String]) -> Option<semver::Version> {
 }
 
 /// Builds the final keyword list to write: `existing` (with any old
-/// phototag marker stripped out) plus `new_content`, deduplicated
-/// case-insensitively (first-seen casing wins), plus a fresh marker for
-/// the current version appended at the end.
-fn merge_keywords(existing: &[String], new_content: &[String]) -> Vec<String> {
+/// phototag marker stripped out, rejection entries kept) plus `new_content`
+/// minus anything the file's rejection entries name, deduplicated
+/// case-insensitively (first-seen casing wins), plus a fresh marker for the
+/// current version appended at the end.
+pub fn merge_keywords(existing: &[String], new_content: &[String]) -> Vec<String> {
+    let rejected = rejected_set(existing);
     let mut seen = HashSet::new();
     let mut result = Vec::new();
 
@@ -97,7 +129,7 @@ fn merge_keywords(existing: &[String], new_content: &[String]) -> Vec<String> {
         }
     }
     for kw in new_content {
-        if is_phototag_marker(kw) {
+        if is_phototag_keyword(kw) || rejected.contains(&kw.to_lowercase()) {
             continue;
         }
         if seen.insert(kw.to_lowercase()) {
@@ -204,6 +236,60 @@ mod tests {
         assert_eq!(
             find_phototag_marker(&keywords),
             Some(semver::Version::parse("0.2.0").unwrap())
+        );
+    }
+
+    #[test]
+    fn rejected_ai_keyword_is_not_added_back() {
+        let existing = vec!["Dog".to_string(), rejected_keyword("Gravel")];
+        let new_content = vec![
+            "gravel".to_string(),
+            "GRAVEL".to_string(),
+            "beach".to_string(),
+        ];
+
+        let merged = merge_keywords(&existing, &new_content);
+
+        assert_eq!(
+            merged,
+            vec![
+                "Dog".to_string(),
+                "phototag:rejected:gravel".to_string(),
+                "beach".to_string(),
+                phototag_marker()
+            ]
+        );
+    }
+
+    #[test]
+    fn rejection_survives_repeated_retags() {
+        let first = merge_keywords(&[rejected_keyword("gravel")], &["beach".to_string()]);
+        let second = merge_keywords(&first, &["gravel".to_string(), "shore".to_string()]);
+        assert!(second.contains(&"phototag:rejected:gravel".to_string()));
+        assert!(!second.contains(&"gravel".to_string()));
+        assert!(second.contains(&"shore".to_string()));
+        assert_eq!(second.iter().filter(|k| is_phototag_marker(k)).count(), 1);
+    }
+
+    #[test]
+    fn model_output_shaped_like_a_rejection_is_dropped() {
+        let merged = merge_keywords(
+            &[],
+            &["phototag:rejected:dog".to_string(), "cat".to_string()],
+        );
+        assert_eq!(merged, vec!["cat".to_string(), phototag_marker()]);
+    }
+
+    #[test]
+    fn phototag_keywords_are_recognised() {
+        assert!(is_phototag_keyword("phototag:v0.1.0"));
+        assert!(is_phototag_keyword("phototag:rejected:dog"));
+        assert!(!is_phototag_keyword("phototag:rejected:"));
+        assert!(!is_phototag_keyword("phototag:vacation"));
+        assert!(!is_phototag_keyword("dog"));
+        assert_eq!(
+            parse_rejected("phototag:rejected:sea view"),
+            Some("sea view")
         );
     }
 }
