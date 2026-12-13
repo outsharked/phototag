@@ -106,7 +106,7 @@ pub fn is_phototag_marker(kw: &str) -> bool {
 /// malformed marker (e.g. hand-edited to invalid semver) is treated the
 /// same as no marker at all, so the file gets tagged fresh rather than
 /// erroring.
-fn find_phototag_marker(keywords: &[String]) -> Option<semver::Version> {
+pub fn find_phototag_marker(keywords: &[String]) -> Option<semver::Version> {
     keywords.iter().filter_map(|kw| parse_marker(kw)).next()
 }
 
