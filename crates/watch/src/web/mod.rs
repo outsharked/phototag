@@ -46,6 +46,10 @@ pub fn router(state: WebState) -> Router {
         .route("/scan", post(scan))
         .route("/history", get(history))
         .route("/retry/{id}", post(retry))
+        .route("/photo/{id}", get(photo))
+        .route("/photo/{id}/add", post(add_keyword))
+        .route("/photo/{id}/remove", post(remove_keyword))
+        .route("/photo/{id}/retag", post(retag))
         .route("/thumb/{id}", get(thumb))
         .route("/preview/{id}", get(preview))
         .route("/assets/htmx.min.js", get(htmx_js))
@@ -376,6 +380,172 @@ async fn retry(State(st): State<WebState>, Path(id): Path<i64>) -> WebResult<Res
         html_escape(&file.path)
     ))
     .into_response())
+}
+
+// ---------- photo page ----------
+
+pub struct ChipGroup {
+    pub label: &'static str,
+    pub chips: Vec<ChipView>,
+}
+
+#[derive(Template)]
+#[template(path = "keywords.html")]
+struct KeywordsFragment {
+    id: i64,
+    groups: Vec<ChipGroup>,
+    rejected: Vec<String>,
+    kw_error: Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "photo.html")]
+struct PhotoPage {
+    nav: &'static str,
+    id: i64,
+    path: String,
+    name: String,
+    status: &'static str,
+    marker: Option<String>,
+    size: String,
+    modified: String,
+    took: Option<String>,
+    error: Option<String>,
+    events: Vec<EventView>,
+    groups: Vec<ChipGroup>,
+    rejected: Vec<String>,
+    kw_error: Option<String>,
+}
+
+fn groups(row: &FileRow) -> Vec<ChipGroup> {
+    let all = chips(row);
+    let pick = |sources: &[&str]| -> Vec<ChipView> {
+        all.iter()
+            .filter(|c| sources.contains(&c.source))
+            .map(|c| ChipView {
+                text: c.text.clone(),
+                href: c.href.clone(),
+                source: c.source,
+            })
+            .collect()
+    };
+    vec![
+        ChipGroup {
+            label: "From the model",
+            chips: pick(&["ai"]),
+        },
+        ChipGroup {
+            label: "Added by you",
+            chips: pick(&["user"]),
+        },
+        ChipGroup {
+            label: "Already on the file",
+            chips: pick(&["existing", "file"]),
+        },
+    ]
+}
+
+/// Rejections live only in the file (the index hides phototag entries).
+async fn rejected(st: &WebState, path: &str) -> Vec<String> {
+    match st
+        .service
+        .read_file_keywords(std::path::Path::new(path))
+        .await
+    {
+        Ok(kws) => kws
+            .iter()
+            .filter_map(|k| crate::pipeline::parse_rejected(k).map(str::to_string))
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn human_size(bytes: u64) -> String {
+    let b = bytes as f64;
+    if b >= 1e9 {
+        format!("{:.1} GB", b / 1e9)
+    } else if b >= 1e6 {
+        format!("{:.1} MB", b / 1e6)
+    } else {
+        format!("{:.0} kB", b / 1e3)
+    }
+}
+
+async fn photo(State(st): State<WebState>, Path(id): Path<i64>) -> WebResult<Response> {
+    let Some(f) = st.service.index.file(id)? else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    let t = now();
+    let events = st.service.index.events_for(id, 30)?;
+    let page = PhotoPage {
+        nav: "",
+        id,
+        name: file_name(&f.path),
+        status: f.status.as_str(),
+        marker: f.marker.clone(),
+        size: human_size(f.size),
+        modified: ago(f.mtime, t),
+        took: f
+            .duration_ms
+            .map(|ms| format!("{:.1} s", ms as f64 / 1000.0)),
+        error: f.last_error.clone(),
+        events: events.iter().map(EventView::from).collect(),
+        groups: groups(&f),
+        rejected: rejected(&st, &f.path).await,
+        kw_error: None,
+        path: f.path,
+    };
+    Ok(render(page)?.into_response())
+}
+
+#[derive(serde::Deserialize)]
+struct KeywordForm {
+    keyword: String,
+}
+
+async fn keywords_fragment(
+    st: &WebState,
+    id: i64,
+    kw_error: Option<String>,
+) -> WebResult<Response> {
+    let Some(f) = st.service.index.file(id)? else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    Ok(render(KeywordsFragment {
+        id,
+        groups: groups(&f),
+        rejected: rejected(st, &f.path).await,
+        kw_error,
+    })?
+    .into_response())
+}
+
+/// Edits answer with the refreshed keyword card; a failed write shows its
+/// error there and leaves everything as it was.
+async fn add_keyword(
+    State(st): State<WebState>,
+    Path(id): Path<i64>,
+    axum::Form(form): axum::Form<KeywordForm>,
+) -> WebResult<Response> {
+    let err = st.service.add_keyword(id, &form.keyword).await.err();
+    keywords_fragment(&st, id, err.map(|e| format!("Not saved: {e:#}"))).await
+}
+
+async fn remove_keyword(
+    State(st): State<WebState>,
+    Path(id): Path<i64>,
+    axum::Form(form): axum::Form<KeywordForm>,
+) -> WebResult<Response> {
+    let err = st.service.remove_keyword(id, &form.keyword).await.err();
+    keywords_fragment(&st, id, err.map(|e| format!("Not saved: {e:#}"))).await
+}
+
+async fn retag(State(st): State<WebState>, Path(id): Path<i64>) -> WebResult<Response> {
+    if st.service.index.file(id)?.is_none() {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    }
+    st.service.retag(id)?;
+    Ok(Html("Queued: it's next in line.").into_response())
 }
 
 // ---------- thumbnails ----------

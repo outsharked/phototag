@@ -216,3 +216,143 @@ async fn failures_tab_and_retry() {
     assert_eq!((f.status.as_str(), f.attempts), ("pending", 0));
     assert_eq!(ui.post("/retry/9999", &[]).await.0, 404);
 }
+
+async fn first_id(ui: &Ui) -> (i64, std::path::PathBuf) {
+    let f = ui
+        .service
+        .index
+        .search("", None, 0, 1)
+        .unwrap()
+        .items
+        .remove(0);
+    (f.id, f.path.into())
+}
+
+#[tokio::test]
+async fn photo_page_add_and_remove_round_trip() {
+    let ui = ui(1).await;
+    ui.service.work_one().await.unwrap();
+    let (id, path) = first_id(&ui).await;
+
+    let (status, page) = ui.get(&format!("/photo/{id}")).await;
+    assert_eq!(status, 200);
+    assert!(page.contains("From the model"));
+    assert!(page.contains(&format!(r#"src="/preview/{id}""#)));
+
+    let (_, frag) = ui
+        .post(&format!("/photo/{id}/add"), &[("keyword", "Sea View")])
+        .await;
+    assert!(frag.contains("Added by you"));
+    assert!(frag.contains("Sea View"));
+    let on_disk = phototag_watch::exif::read_keywords(&path).await.unwrap();
+    assert!(on_disk.contains(&"Sea View".to_string()));
+    assert_eq!(
+        ui.service.index.search("sea", None, 0, 10).unwrap().total,
+        1
+    );
+
+    // Removing a user keyword just removes it (no rejection).
+    ui.post(&format!("/photo/{id}/remove"), &[("keyword", "Sea View")])
+        .await;
+    let on_disk = phototag_watch::exif::read_keywords(&path).await.unwrap();
+    assert!(!on_disk
+        .iter()
+        .any(|k| k.contains("Sea View") || k.contains("sea view")));
+    assert_eq!(
+        ui.service.index.search("sea", None, 0, 10).unwrap().total,
+        0
+    );
+
+    // Reserved and malformed keywords are refused with a message.
+    let (_, frag) = ui
+        .post(&format!("/photo/{id}/add"), &[("keyword", "phototag:v9")])
+        .await;
+    assert!(frag.contains("Not saved"));
+    let (_, frag) = ui
+        .post(&format!("/photo/{id}/add"), &[("keyword", "a, b")])
+        .await;
+    assert!(frag.contains("Not saved"));
+}
+
+#[tokio::test]
+async fn removing_ai_keyword_rejects_it_through_retag() {
+    let ui = ui(1).await;
+    ui.service.work_one().await.unwrap();
+    let (id, path) = first_id(&ui).await;
+
+    let (_, frag) = ui
+        .post(&format!("/photo/{id}/remove"), &[("keyword", "dog")])
+        .await;
+    assert!(frag.contains("Rejected: dog"), "{frag}");
+    let on_disk = phototag_watch::exif::read_keywords(&path).await.unwrap();
+    assert!(on_disk.contains(&"phototag:rejected:dog".to_string()));
+    assert!(!on_disk.contains(&"dog".to_string()));
+
+    // The mock server returns "beach, dog" again; dog must stay out.
+    let (_, msg) = ui.post(&format!("/photo/{id}/retag"), &[]).await;
+    assert!(msg.contains("Queued"));
+    ui.service.work_one().await.unwrap();
+    let on_disk = phototag_watch::exif::read_keywords(&path).await.unwrap();
+    assert!(!on_disk.contains(&"dog".to_string()));
+    let row = ui.service.index.file(id).unwrap().unwrap();
+    assert!(row.keywords.iter().all(|k| k.keyword != "dog"));
+
+    // Adding it back by hand lifts the rejection.
+    ui.post(&format!("/photo/{id}/add"), &[("keyword", "dog")])
+        .await;
+    let on_disk = phototag_watch::exif::read_keywords(&path).await.unwrap();
+    assert!(on_disk.contains(&"dog".to_string()));
+    assert!(!on_disk.iter().any(|k| k.starts_with("phototag:rejected:")));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn failed_write_leaves_index_unchanged() {
+    use std::os::unix::fs::PermissionsExt;
+    let ui = ui(1).await;
+    ui.service.work_one().await.unwrap();
+    let (id, path) = first_id(&ui).await;
+    let before: Vec<String> = ui
+        .service
+        .index
+        .file(id)
+        .unwrap()
+        .unwrap()
+        .keywords
+        .into_iter()
+        .map(|k| k.keyword)
+        .collect();
+
+    // exiftool writes a temp file next to the photo, so a read-only
+    // directory makes the write fail.
+    let dir = path.parent().unwrap().to_path_buf();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let (_, frag) = ui
+        .post(&format!("/photo/{id}/add"), &[("keyword", "kitchen")])
+        .await;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(frag.contains("Not saved"), "{frag}");
+    let after: Vec<String> = ui
+        .service
+        .index
+        .file(id)
+        .unwrap()
+        .unwrap()
+        .keywords
+        .into_iter()
+        .map(|k| k.keyword)
+        .collect();
+    assert_eq!(before, after);
+    assert!(!phototag_watch::exif::read_keywords(&path)
+        .await
+        .unwrap()
+        .contains(&"kitchen".to_string()));
+}
+
+#[tokio::test]
+async fn unknown_photo_is_404() {
+    let ui = ui(0).await;
+    assert_eq!(ui.get("/photo/42").await.0, 404);
+    assert_eq!(ui.post("/photo/42/retag", &[]).await.0, 404);
+}

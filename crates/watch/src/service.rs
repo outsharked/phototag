@@ -15,7 +15,7 @@ use crate::client::{TaggerClient, UnprocessableImage};
 use crate::config::{RootConfig, WatchSettings};
 use crate::exif::ExifTool;
 use crate::index::{now, Counts, Index, ScannedFile};
-use crate::pipeline::merge_keywords;
+use crate::pipeline::{is_phototag_keyword, merge_keywords, parse_rejected, rejected_keyword};
 
 /// Settings the service runs with. Built from the TOML config; the config
 /// page can change them at runtime.
@@ -87,6 +87,9 @@ pub struct Service {
     wake_worker: Notify,
     wake_scanner: Notify,
     last_scan_id: AtomicI64,
+    /// Held across every read-modify-write of a photo's keywords (tagging
+    /// and UI edits), so they can't interleave and drop each other's changes.
+    write_lock: tokio::sync::Mutex<()>,
 }
 
 impl Service {
@@ -107,6 +110,7 @@ impl Service {
             wake_worker: Notify::new(),
             wake_scanner: Notify::new(),
             last_scan_id: AtomicI64::new(0),
+            write_lock: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -308,6 +312,7 @@ impl Service {
 
     async fn tag_file(&self, id: i64, path: &Path, client: &TaggerClient) -> Result<()> {
         let started = Instant::now();
+        let _guard = self.write_lock.lock().await;
         let existing = self.exif.read_keywords(path).await?;
         let new_content = client.tag_image(path).await?;
         let merged = merge_keywords(&existing, &new_content);
@@ -318,6 +323,98 @@ impl Service {
             self.index.update_stat(id, size, mtime)?;
         }
         tracing::info!(path = %path.display(), keywords = ?new_content, ms, "tagged");
+        Ok(())
+    }
+
+    /// Adds a keyword from the UI. It goes to the file first, then the index
+    /// (as `user`); a rejection of the same keyword is lifted.
+    pub async fn add_keyword(&self, id: i64, keyword: &str) -> Result<()> {
+        let keyword = keyword.trim();
+        if keyword.is_empty() {
+            anyhow::bail!("keyword is empty");
+        }
+        if keyword.contains(['\n', '\r', ',']) {
+            anyhow::bail!("a keyword can't contain commas or line breaks");
+        }
+        if is_phototag_keyword(keyword) || keyword.to_lowercase().starts_with("phototag:") {
+            anyhow::bail!("keywords starting with phototag: are reserved");
+        }
+        self.edit(
+            id,
+            &format!("added {keyword}"),
+            &[keyword.to_string()],
+            |kws| {
+                let lower = keyword.to_lowercase();
+                kws.retain(|k| parse_rejected(k).map(|r| r.to_lowercase()) != Some(lower.clone()));
+                if !kws.iter().any(|k| k.to_lowercase() == lower) {
+                    kws.push(keyword.to_string());
+                }
+            },
+        )
+        .await
+    }
+
+    /// Removes a keyword from the UI. A keyword the model added is recorded
+    /// as rejected in the file, so re-tagging doesn't bring it back.
+    pub async fn remove_keyword(&self, id: i64, keyword: &str) -> Result<()> {
+        let lower = keyword.trim().to_lowercase();
+        let from_ai = self
+            .index
+            .file(id)?
+            .context("no such file")?
+            .keywords
+            .iter()
+            .any(|k| k.keyword.to_lowercase() == lower && k.source == crate::index::Source::Ai);
+        let detail = if from_ai {
+            format!("rejected {keyword}")
+        } else {
+            format!("removed {keyword}")
+        };
+        self.edit(id, &detail, &[], |kws| {
+            kws.retain(|k| is_phototag_keyword(k) || k.to_lowercase() != lower);
+            if from_ai {
+                let rejection = rejected_keyword(&lower);
+                if !kws.contains(&rejection) {
+                    kws.push(rejection);
+                }
+            }
+        })
+        .await
+    }
+
+    /// Every keyword on a file, phototag bookkeeping included.
+    pub async fn read_file_keywords(&self, path: &Path) -> Result<Vec<String>> {
+        self.exif.read_keywords(path).await
+    }
+
+    /// Queues a file to be tagged again, ahead of everything else. Additive:
+    /// keywords are only ever added, and rejected ones stay out.
+    pub fn retag(&self, id: i64) -> Result<()> {
+        self.index.request_retag(id)?;
+        self.index.log_event(Some(id), "retag requested", None)?;
+        self.wake_worker.notify_one();
+        Ok(())
+    }
+
+    /// Read-modify-write of a file's keywords: the file is written first and
+    /// the index only after that succeeds.
+    async fn edit(
+        &self,
+        id: i64,
+        detail: &str,
+        added: &[String],
+        change: impl FnOnce(&mut Vec<String>),
+    ) -> Result<()> {
+        let file = self.index.file(id)?.context("no such file")?;
+        let path = PathBuf::from(&file.path);
+        let _guard = self.write_lock.lock().await;
+        let mut keywords = self.exif.read_keywords(&path).await?;
+        change(&mut keywords);
+        self.exif.write_keywords(&path, &keywords).await?;
+        self.index.set_keywords(id, &keywords, added, detail)?;
+        if let Ok((size, mtime)) = stat(&path) {
+            self.index.update_stat(id, size, mtime)?;
+        }
         Ok(())
     }
 
