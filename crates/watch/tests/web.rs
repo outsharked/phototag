@@ -166,3 +166,53 @@ async fn thumbnails_by_id_only() {
     assert_eq!(ui.get("/thumb/9999").await.0, 404);
     assert_eq!(ui.get("/thumb/..%2Fetc%2Fpasswd").await.0, 400);
 }
+
+#[tokio::test]
+async fn history_lists_tagged_newest_first_with_chips() {
+    let ui = ui(2).await;
+    ui.service.work_one().await.unwrap();
+    let (status, body) = ui.get("/history").await;
+    assert_eq!(status, 200);
+    assert_eq!(body.matches(r#"class="tile""#).count(), 1);
+    assert!(body.contains(r#"href="/search?q=beach""#));
+    assert!(body.contains(r#"class="chip ai""#));
+}
+
+#[tokio::test]
+async fn history_pages() {
+    let ui = ui(50).await;
+    for _ in 0..50 {
+        ui.service.work_one().await.unwrap();
+    }
+    let (_, p1) = ui.get("/history").await;
+    assert_eq!(p1.matches(r#"class="tile""#).count(), 48);
+    assert!(p1.contains("Page 1 of 2 (50)"));
+    assert!(p1.contains(r#"href="/history?page=1""#));
+    let (_, p2) = ui.get("/history?page=1").await;
+    assert_eq!(p2.matches(r#"class="tile""#).count(), 2);
+}
+
+#[tokio::test]
+async fn failures_tab_and_retry() {
+    let ui = ui(1).await;
+    let id = ui.service.index.search("", None, 0, 1).unwrap().items[0].id;
+    ui.service
+        .index
+        .mark_failed(id, "gateway <timeout>", 10)
+        .unwrap();
+
+    let (_, body) = ui.get("/history?tab=failures").await;
+    assert!(body.contains("Failed and skipped (1)"));
+    assert!(
+        body.contains("gateway &#60;timeout&#62;") || body.contains("gateway &lt;timeout&gt;"),
+        "{body}"
+    );
+    assert!(body.contains(&format!(r#"hx-post="/retry/{id}""#)));
+
+    let (status, row) = ui.post(&format!("/retry/{id}"), &[]).await;
+    assert_eq!(status, 200);
+    assert!(row.contains("queued"));
+    let f = ui.service.index.file(id).unwrap().unwrap();
+    assert_eq!((f.status.as_str(), f.attempts), ("pending", 0));
+    assert_eq!(ui.post("/retry/9999", &[]).await.0, 404);
+}

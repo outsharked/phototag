@@ -18,7 +18,7 @@ h2 { font-size:1rem; margin:1.5rem 0 .5rem; }
 .bad { color:var(--bad); }
 .row { display:flex; gap:.6rem; align-items:center; flex-wrap:wrap; }
 button, .btn { font:inherit; padding:.35rem .9rem; border:1px solid var(--line); border-radius:6px; background:var(--card); cursor:pointer; color:var(--fg); text-decoration:none; }
-button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+button.primary, .btn.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
 button:disabled { opacity:.5; cursor:default; }
 table { width:100%; border-collapse:collapse; }
 td, th { text-align:left; padding:.35rem .4rem; border-bottom:1px solid var(--line); vertical-align:top; }

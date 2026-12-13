@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}History{% endblock %}
+{% block content %}
+<h1>History</h1>
+<div class="row" style="margin-bottom:1rem">
+  <a class="btn {% if tab == "tagged" %}primary{% endif %}" href="/history">Recently tagged</a>
+  <a class="btn {% if tab == "failures" %}primary{% endif %}" href="/history?tab=failures">Failed and skipped ({{ failure_total }})</a>
+</div>
+{% if tab == "failures" %}
+<div class="card">
+{% if failures.is_empty() %}<p class="muted">No failures.</p>{% else %}
+<table>
+  <tr><th>File</th><th>Status</th><th>Attempts</th><th>Last try</th><th>Error</th><th></th></tr>
+  {% for f in failures %}
+  <tr id="f{{ f.id }}">
+    <td><a class="path" href="/photo/{{ f.id }}">{{ f.path }}</a></td>
+    <td>{{ f.status }}</td>
+    <td>{{ f.attempts }}</td>
+    <td class="muted">{{ f.when }}</td>
+    <td class="bad">{{ f.error }}</td>
+    <td><button hx-post="/retry/{{ f.id }}" hx-target="#f{{ f.id }}" hx-swap="outerHTML">Retry</button></td>
+  </tr>
+  {% endfor %}
+</table>
+{% endif %}
+{% include "pager.html" %}
+</div>
+{% else %}
+{% include "tiles.html" %}
+{% endif %}
+{% endblock %}

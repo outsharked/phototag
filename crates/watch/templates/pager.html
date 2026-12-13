@@ -1,0 +1,7 @@
+{% if pager.pages > 1 %}
+<div class="pager">
+  {% if let Some(href) = pager.prev %}<a class="btn" href="{{ href }}">← Newer</a>{% endif %}
+  <span class="muted">Page {{ pager.page }} of {{ pager.pages }} ({{ pager.total }})</span>
+  {% if let Some(href) = pager.next %}<a class="btn" href="{{ href }}">Older →</a>{% endif %}
+</div>
+{% endif %}

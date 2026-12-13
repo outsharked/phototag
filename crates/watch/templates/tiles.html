@@ -1,0 +1,15 @@
+{% if tiles.is_empty() %}<p class="muted">Nothing here.</p>{% else %}
+<div class="grid">
+{% for t in tiles %}
+  <div class="tile">
+    <a href="/photo/{{ t.id }}"><img src="/thumb/{{ t.id }}" loading="lazy" alt="{{ t.name }}"></a>
+    <div class="body">
+      <div class="path" title="{{ t.path }}">{{ t.name }}</div>
+      <div class="muted">{{ t.when }}</div>
+      <div>{% for c in t.chips %}<a class="chip {{ c.source }}" href="{{ c.href }}">{{ c.text }}</a>{% endfor %}</div>
+    </div>
+  </div>
+{% endfor %}
+</div>
+{% endif %}
+{% include "pager.html" %}

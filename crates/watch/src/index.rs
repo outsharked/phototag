@@ -152,6 +152,7 @@ pub struct FileRow {
     pub status: Status,
     pub marker: Option<String>,
     pub attempts: i64,
+    pub last_attempt: Option<i64>,
     pub last_error: Option<String>,
     pub duration_ms: Option<i64>,
     pub tagged_at: Option<i64>,
@@ -668,7 +669,7 @@ impl Index {
 
 const FILE_SELECT: &str =
     "SELECT id, path, root, size, mtime, status, marker, attempts, last_error,
-    duration_ms, tagged_at FROM files";
+    duration_ms, tagged_at, last_attempt FROM files";
 
 fn file_row(r: &rusqlite::Row) -> rusqlite::Result<FileRow> {
     let status: String = r.get(5)?;
@@ -684,6 +685,7 @@ fn file_row(r: &rusqlite::Row) -> rusqlite::Result<FileRow> {
         last_error: r.get(8)?,
         duration_ms: r.get(9)?,
         tagged_at: r.get(10)?,
+        last_attempt: r.get(11)?,
         keywords: Vec::new(),
     })
 }

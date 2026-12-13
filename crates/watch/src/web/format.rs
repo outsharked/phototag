@@ -29,6 +29,26 @@ pub fn duration(secs: i64) -> String {
     }
 }
 
+/// Percent-encodes a query-string value.
+pub fn url_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// The last path component, for tile captions.
+pub fn file_name(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -41,5 +61,7 @@ mod tests {
         assert_eq!(duration(3 * 3600 + 20 * 60), "3 h 20 min");
         assert_eq!(duration(30 * 3600), "30 h");
         assert_eq!(duration(4 * 86400), "4 days");
+        assert_eq!(url_encode("sea view/&é"), "sea%20view%2F%26%C3%A9");
+        assert_eq!(file_name("/a/b/c.jpg"), "c.jpg");
     }
 }

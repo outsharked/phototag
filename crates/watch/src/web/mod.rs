@@ -13,12 +13,12 @@ use axum::{
     Router,
 };
 
-use crate::index::{now, Event};
+use crate::index::{now, Event, FileRow, Page};
 use crate::service::Service;
 
 mod format;
 mod thumbs;
-pub use format::{ago, duration};
+pub use format::{ago, duration, file_name, url_encode};
 use thumbs::{Kind, Thumbnailer, PLACEHOLDER_SVG};
 
 #[derive(Clone)]
@@ -44,6 +44,8 @@ pub fn router(state: WebState) -> Router {
         .route("/pause", post(pause))
         .route("/resume", post(resume))
         .route("/scan", post(scan))
+        .route("/history", get(history))
+        .route("/retry/{id}", post(retry))
         .route("/thumb/{id}", get(thumb))
         .route("/preview/{id}", get(preview))
         .route("/assets/htmx.min.js", get(htmx_js))
@@ -217,6 +219,163 @@ async fn scan(State(st): State<WebState>) -> WebResult<Html<String>> {
     // Give the scheduler a moment to flag the scan as running.
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
     status_fragment(State(st)).await
+}
+
+// ---------- shared views ----------
+
+const PER_PAGE: i64 = 48;
+
+pub struct ChipView {
+    pub text: String,
+    pub href: String,
+    pub source: &'static str,
+}
+
+pub struct TileView {
+    pub id: i64,
+    pub path: String,
+    pub name: String,
+    pub when: String,
+    pub chips: Vec<ChipView>,
+}
+
+pub fn chips(row: &FileRow) -> Vec<ChipView> {
+    row.keywords
+        .iter()
+        .map(|k| ChipView {
+            text: k.keyword.clone(),
+            href: format!("/search?q={}", url_encode(&k.keyword)),
+            source: k.source.as_str(),
+        })
+        .collect()
+}
+
+fn tile(row: &FileRow, t: i64) -> TileView {
+    TileView {
+        id: row.id,
+        path: row.path.clone(),
+        name: file_name(&row.path),
+        when: row
+            .tagged_at
+            .map(|at| format!("tagged {}", ago(at, t)))
+            .unwrap_or_default(),
+        chips: chips(row),
+    }
+}
+
+pub struct Pager {
+    pub page: i64,
+    pub pages: i64,
+    pub total: i64,
+    pub prev: Option<String>,
+    pub next: Option<String>,
+}
+
+/// `page` is 0-based; `href(n)` builds the link for page n.
+fn pager<T>(p: &Page<T>, page: i64, href: impl Fn(i64) -> String) -> Pager {
+    let pages = ((p.total + PER_PAGE - 1) / PER_PAGE).max(1);
+    Pager {
+        page: page + 1,
+        pages,
+        total: p.total,
+        prev: (page > 0).then(|| href(page - 1)),
+        next: (page + 1 < pages).then(|| href(page + 1)),
+    }
+}
+
+// ---------- history ----------
+
+#[derive(serde::Deserialize, Default)]
+struct HistoryQuery {
+    tab: Option<String>,
+    page: Option<i64>,
+}
+
+pub struct FailureView {
+    pub id: i64,
+    pub path: String,
+    pub status: &'static str,
+    pub attempts: i64,
+    pub when: String,
+    pub error: String,
+}
+
+#[derive(Template)]
+#[template(path = "history.html")]
+struct HistoryPage {
+    nav: &'static str,
+    tab: &'static str,
+    tiles: Vec<TileView>,
+    failures: Vec<FailureView>,
+    failure_total: i64,
+    pager: Pager,
+}
+
+async fn history(
+    State(st): State<WebState>,
+    axum::extract::Query(q): axum::extract::Query<HistoryQuery>,
+) -> WebResult<Html<String>> {
+    let page = q.page.unwrap_or(0).max(0);
+    let index = &st.service.index;
+    let t = now();
+    let failures_page = index.failures(
+        if q.tab.as_deref() == Some("failures") {
+            page
+        } else {
+            0
+        },
+        PER_PAGE,
+    )?;
+    let failure_total = failures_page.total;
+    if q.tab.as_deref() == Some("failures") {
+        let pg = pager(&failures_page, page, |n| {
+            format!("/history?tab=failures&page={n}")
+        });
+        let failures = failures_page
+            .items
+            .iter()
+            .map(|f| FailureView {
+                id: f.id,
+                path: f.path.clone(),
+                status: f.status.as_str(),
+                attempts: f.attempts,
+                when: f.last_attempt.map(|at| ago(at, t)).unwrap_or_default(),
+                error: f.last_error.clone().unwrap_or_default(),
+            })
+            .collect();
+        return render(HistoryPage {
+            nav: "history",
+            tab: "failures",
+            tiles: Vec::new(),
+            failures,
+            failure_total,
+            pager: pg,
+        });
+    }
+    let tagged = index.recent_tagged(page, PER_PAGE)?;
+    render(HistoryPage {
+        nav: "history",
+        tab: "tagged",
+        tiles: tagged.items.iter().map(|r| tile(r, t)).collect(),
+        failures: Vec::new(),
+        failure_total,
+        pager: pager(&tagged, page, |n| format!("/history?page={n}")),
+    })
+}
+
+/// Puts a failed or skipped file back in the queue; replaces its table row.
+async fn retry(State(st): State<WebState>, Path(id): Path<i64>) -> WebResult<Response> {
+    let Some(file) = st.service.index.file(id)? else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    st.service.index.retry(id)?;
+    st.service.index.log_event(Some(id), "retry", None)?;
+    st.service.poke_worker();
+    Ok(Html(format!(
+        r#"<tr id="f{id}"><td><a class="path" href="/photo/{id}">{}</a></td><td colspan="5" class="muted">queued for another try</td></tr>"#,
+        html_escape(&file.path)
+    ))
+    .into_response())
 }
 
 // ---------- thumbnails ----------
