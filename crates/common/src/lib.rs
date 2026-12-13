@@ -6,6 +6,15 @@ pub struct TagResponse {
     pub keywords: Vec<String>,
 }
 
+/// Response body for `phototag-server`'s `GET /config`: the settings that
+/// shape tagging, shown read-only in phototag-watch's UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerInfo {
+    pub model: String,
+    pub max_edge: u32,
+    pub prompt: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

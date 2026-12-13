@@ -22,6 +22,14 @@ pub struct GatewayClient {
 }
 
 impl GatewayClient {
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
+    pub fn prompt(&self) -> &str {
+        &self.prompt
+    }
+
     pub fn new(config: &ServerConfig) -> Self {
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(config.gateway_timeout_secs))

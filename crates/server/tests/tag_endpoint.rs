@@ -103,3 +103,18 @@ async fn tag_endpoint_rejects_undecodable_image() {
 
     assert_eq!(response.status(), 422);
 }
+
+#[tokio::test]
+async fn config_endpoint_reports_settings() {
+    let gateway_url = spawn_mock_gateway("dog, beach").await;
+    let server_url = spawn_phototag_server(gateway_url).await;
+    let info: phototag_common::ServerInfo = reqwest::get(format!("{server_url}/config"))
+        .await
+        .expect("GET /config")
+        .json()
+        .await
+        .expect("parse");
+    assert_eq!(info.model, "test-model");
+    assert_eq!(info.max_edge, 1280);
+    assert!(info.prompt.starts_with("List 3 to 8 concise keywords"));
+}

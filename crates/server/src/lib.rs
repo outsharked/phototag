@@ -4,7 +4,12 @@ pub mod resize;
 pub mod tag;
 
 use anyhow::Result;
-use axum::{extract::DefaultBodyLimit, routing::post, Router};
+use axum::{
+    extract::{DefaultBodyLimit, State},
+    routing::{get, post},
+    Json, Router,
+};
+use phototag_common::ServerInfo;
 
 use config::ServerConfig;
 use llm_client::GatewayClient;
@@ -26,7 +31,17 @@ pub async fn create_app_state(config: ServerConfig) -> Result<AppState> {
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/tag", post(tag::tag_handler))
+        .route("/config", get(config_handler))
         // Default axum body limit (2MB) is too small for real photos.
         .layer(DefaultBodyLimit::max(25 * 1024 * 1024))
         .with_state(state)
+}
+
+/// `GET /config`: the model, image size and prompt in use (no secrets).
+async fn config_handler(State(state): State<AppState>) -> Json<ServerInfo> {
+    Json(ServerInfo {
+        model: state.gateway.model().to_string(),
+        max_edge: state.max_edge,
+        prompt: state.gateway.prompt().to_string(),
+    })
 }
