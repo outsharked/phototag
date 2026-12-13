@@ -342,6 +342,36 @@ impl Index {
         Ok(ids.len())
     }
 
+    /// Removes files under directory `dir` (an absolute path) that scan
+    /// `scan_id` didn't see: the subtree version of `prune_unseen`.
+    pub fn prune_unseen_under(&self, dir: &str, scan_id: i64) -> Result<usize> {
+        let prefix = format!("{}/", dir.trim_end_matches('/'));
+        self.delete_where(
+            "substr(path, 1, length(?1)) = ?1 AND last_seen < ?2",
+            params![prefix, scan_id],
+        )
+    }
+
+    /// Removes one file from the index (it's gone from disk).
+    pub fn remove_path(&self, path: &str) -> Result<usize> {
+        self.delete_where("path = ?1", params![path])
+    }
+
+    /// Removes every file under directory `dir` (an absolute path).
+    pub fn remove_under(&self, dir: &str) -> Result<usize> {
+        let prefix = format!("{}/", dir.trim_end_matches('/'));
+        self.delete_where("substr(path, 1, length(?1)) = ?1", params![prefix])
+    }
+
+    fn delete_where(&self, filter: &str, args: impl rusqlite::Params + Copy) -> Result<usize> {
+        let conn = self.conn();
+        conn.execute(
+            &format!("DELETE FROM file_fts WHERE rowid IN (SELECT id FROM files WHERE {filter})"),
+            args,
+        )?;
+        Ok(conn.execute(&format!("DELETE FROM files WHERE {filter}"), args)?)
+    }
+
     /// Removes files of roots that are no longer configured.
     pub fn prune_other_roots(&self, roots: &[&str]) -> Result<usize> {
         let conn = self.conn();
@@ -1115,6 +1145,25 @@ mod tests {
         let tagged = ix.recent_tagged(0, 10).unwrap();
         assert_eq!(tagged.total, 1);
         assert_eq!(tagged.items[0].path, "/p/c.jpg");
+    }
+
+    #[test]
+    fn removing_paths_and_subtrees() {
+        let ix = Index::open_in_memory().unwrap();
+        scan(&ix, "/p/a/1.jpg", 1, &kws(&["dog"]), 1);
+        scan(&ix, "/p/a/b/2.jpg", 1, &[], 1);
+        scan(&ix, "/p/ab/3.jpg", 1, &[], 1);
+        scan(&ix, "/p/4.jpg", 1, &[], 1);
+        assert_eq!(ix.remove_path("/p/4.jpg").unwrap(), 1);
+        assert_eq!(ix.remove_under("/p/a").unwrap(), 2);
+        // A sibling sharing the prefix stays, and search no longer finds removed files.
+        assert_eq!(ix.counts().unwrap().total(), 1);
+        assert!(ix.search("dog", None, 0, 10).unwrap().items.is_empty());
+
+        scan(&ix, "/p/ab/5.jpg", 1, &[], 1);
+        ix.touch_if_unchanged("/p/ab/3.jpg", 100, 1, 2).unwrap();
+        assert_eq!(ix.prune_unseen_under("/p/ab/", 2).unwrap(), 1);
+        assert_eq!(ix.counts().unwrap().total(), 1);
     }
 
     #[test]

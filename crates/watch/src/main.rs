@@ -3,7 +3,6 @@ use std::path::PathBuf;
 
 use clap::Parser;
 use std::sync::Arc;
-use std::time::Duration;
 
 use phototag_watch::{
     backfill, client::TaggerClient, config, exif::ExifTool, index::Index, service, watcher,
@@ -60,11 +59,16 @@ async fn main() -> anyhow::Result<()> {
         let settings = service::RuntimeSettings {
             roots: config.roots.clone(),
             watch: config.watch.clone(),
-            scan_interval: Duration::from_secs(config.service.scan_interval_secs),
+            scan_interval: config.service.scan_interval(),
             max_attempts: config.service.max_attempts,
             server_url: config.server_url.clone(),
         };
         let svc = service::Service::new(index, ExifTool::new(), settings, cli.paused);
+        if let Some(feed_cfg) = config.service.changes.clone() {
+            let feed = phototag_watch::feed::Feed::new(svc.clone(), feed_cfg)?;
+            svc.update_feed_status(|_| {});
+            tokio::spawn(feed.run());
+        }
         tokio::spawn(svc.clone().run_scheduler());
         tokio::spawn(svc.clone().run_worker());
         let app = phototag_watch::web::router(phototag_watch::web::WebState::new(

@@ -35,4 +35,6 @@
       <button hx-post="/scan" hx-target="#status">Scan now</button>
     {% endif %}
   </div>
+  {% if let Some(f) = s.feed %}<div class="muted" style="margin-top:.4rem">{{ f }}</div>{% endif %}
+  {% if let Some(e) = s.feed_error %}<div class="bad">Change feed error: {{ e }}</div>{% endif %}
 </div>

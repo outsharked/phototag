@@ -119,6 +119,9 @@ pub struct StatusView {
     pub scan_running: bool,
     pub scan_when: String,
     pub scan_summary: Option<String>,
+    /// "Change feed: ..." line, when a feed is configured.
+    pub feed: Option<String>,
+    pub feed_error: Option<String>,
 }
 
 pub struct EventView {
@@ -180,6 +183,18 @@ fn status_view(service: &Service) -> WebResult<StatusView> {
             .map(|at| ago(at, t))
             .unwrap_or_else(|| "never".into()),
         scan_summary: st.scan.last_summary,
+        feed: st.feed.as_ref().map(|f| match f.last_poll {
+            None => "Change feed: waiting for the first poll".to_string(),
+            Some(at) => format!(
+                "Change feed: last poll {}{}",
+                ago(at, t),
+                f.last_summary
+                    .as_ref()
+                    .map(|s| format!(" ({s})"))
+                    .unwrap_or_default()
+            ),
+        }),
+        feed_error: st.feed.and_then(|f| f.last_error),
     })
 }
 

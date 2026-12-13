@@ -53,6 +53,8 @@ pub struct Status {
     pub tagged_last_hour: i64,
     pub scan: ScanState,
     pub last_worker_error: Option<String>,
+    /// Set when a change feed is configured.
+    pub feed: Option<crate::feed::FeedStatus>,
 }
 
 #[derive(Debug, Default)]
@@ -93,6 +95,7 @@ pub struct Service {
     /// Held across every read-modify-write of a photo's keywords (tagging
     /// and UI edits), so they can't interleave and drop each other's changes.
     write_lock: tokio::sync::Mutex<()>,
+    feed: Mutex<Option<crate::feed::FeedStatus>>,
 }
 
 impl Service {
@@ -124,6 +127,7 @@ impl Service {
             wake_scanner: Notify::new(),
             last_scan_id: AtomicI64::new(0),
             write_lock: tokio::sync::Mutex::new(()),
+            feed: Mutex::new(None),
         })
     }
 
@@ -172,7 +176,14 @@ impl Service {
             tagged_last_hour,
             scan: st.scan.clone(),
             last_worker_error: st.last_error.clone(),
+            feed: self.feed.lock().unwrap().clone(),
         })
+    }
+
+    /// Updates the change feed's dashboard status.
+    pub fn update_feed_status(&self, f: impl FnOnce(&mut crate::feed::FeedStatus)) {
+        let mut g = self.feed.lock().unwrap();
+        f(g.get_or_insert_with(Default::default));
     }
 
     /// Pauses the worker. A file already being tagged finishes first.
@@ -261,53 +272,150 @@ impl Service {
                 }
             };
             for (path, size, mtime) in files {
-                summary.seen += 1;
-                let Some(path_str) = path.to_str() else {
-                    tracing::warn!(path = %path.display(), "skipping non-UTF-8 path");
-                    continue;
-                };
-                if self
-                    .index
-                    .touch_if_unchanged(path_str, size, mtime, scan_id)?
-                {
-                    continue;
-                }
-                summary.new_or_changed += 1;
-                match self.exif.read_keywords(&path).await {
-                    Ok(keywords) => {
-                        self.index.upsert_scanned(
-                            &ScannedFile {
-                                path: path_str,
-                                root: &root.name,
-                                size,
-                                mtime,
-                                keywords: &keywords,
-                            },
-                            scan_id,
-                        )?;
-                    }
-                    Err(e) => {
-                        summary.unreadable += 1;
-                        let id = self.index.upsert_scanned(
-                            &ScannedFile {
-                                path: path_str,
-                                root: &root.name,
-                                size,
-                                mtime,
-                                keywords: &[],
-                            },
-                            scan_id,
-                        )?;
-                        self.index
-                            .mark_skipped(id, &format!("can't read metadata: {e:#}"))?;
-                    }
-                }
+                self.index_found(&root.name, &path, size, mtime, scan_id, &mut summary)
+                    .await?;
             }
             summary.removed += self.index.prune_unseen(&root.name, scan_id)? as u64;
         }
         let names: Vec<&str> = settings.roots.iter().map(|r| r.name.as_str()).collect();
         summary.removed += self.index.prune_other_roots(&names)? as u64;
         Ok(summary)
+    }
+
+    /// Records one file found on disk: unchanged files (same size and mtime)
+    /// are only marked seen; others have their keywords read and are queued.
+    async fn index_found(
+        &self,
+        root: &str,
+        path: &Path,
+        size: u64,
+        mtime: i64,
+        scan_id: i64,
+        summary: &mut ScanSummary,
+    ) -> Result<()> {
+        summary.seen += 1;
+        let Some(path_str) = path.to_str() else {
+            tracing::warn!(path = %path.display(), "skipping non-UTF-8 path");
+            return Ok(());
+        };
+        if self
+            .index
+            .touch_if_unchanged(path_str, size, mtime, scan_id)?
+        {
+            return Ok(());
+        }
+        summary.new_or_changed += 1;
+        let (keywords, error) = match self.exif.read_keywords(path).await {
+            Ok(k) => (k, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        let id = self.index.upsert_scanned(
+            &ScannedFile {
+                path: path_str,
+                root,
+                size,
+                mtime,
+                keywords: &keywords,
+            },
+            scan_id,
+        )?;
+        if let Some(e) = error {
+            summary.unreadable += 1;
+            self.index
+                .mark_skipped(id, &format!("can't read metadata: {e:#}"))?;
+        }
+        Ok(())
+    }
+
+    fn root_config(&self, name: &str) -> Option<(RootConfig, WatchSettings)> {
+        let s = self.settings();
+        let root = s.roots.iter().find(|r| r.name == name)?.clone();
+        Some((root, s.watch))
+    }
+
+    /// Re-checks one file (relative to a root) after a change notification:
+    /// indexes it if it's new or changed, drops it if it's gone.
+    pub async fn scan_file(&self, root: &str, rel: &str) -> Result<ScanSummary> {
+        let mut summary = ScanSummary::default();
+        let Some((cfg, watch)) = self.root_config(root) else {
+            anyhow::bail!("no root named {root}");
+        };
+        let path = cfg.path.join(rel);
+        if !watch.matches_extension(&path) || watch.is_ignored(Path::new(rel)) {
+            return Ok(summary);
+        }
+        match stat(&path) {
+            Ok((size, mtime)) if path.is_file() => {
+                let scan_id = self.next_scan_id();
+                self.index_found(root, &path, size, mtime, scan_id, &mut summary)
+                    .await?;
+            }
+            _ => {
+                if let Some(p) = path.to_str() {
+                    summary.removed += self.index.remove_path(p)? as u64;
+                }
+            }
+        }
+        if summary.new_or_changed > 0 {
+            self.wake_worker.notify_one();
+        }
+        Ok(summary)
+    }
+
+    /// Scans a directory (relative to a root) and everything under it,
+    /// dropping indexed files there that no longer exist. A directory that's
+    /// gone drops its whole subtree.
+    pub async fn scan_subtree(&self, root: &str, rel: &str) -> Result<ScanSummary> {
+        let mut summary = ScanSummary::default();
+        let Some((cfg, watch)) = self.root_config(root) else {
+            anyhow::bail!("no root named {root}");
+        };
+        if watch.is_ignored(Path::new(rel)) {
+            return Ok(summary);
+        }
+        let dir = cfg.path.join(rel);
+        let Some(dir_str) = dir.to_str().map(str::to_string) else {
+            return Ok(summary);
+        };
+        if !dir.is_dir() {
+            summary.removed += self.index.remove_under(&dir_str)? as u64;
+            return Ok(summary);
+        }
+        let scan_id = self.next_scan_id();
+        let files = list_root(dir.clone(), watch).await??;
+        for (path, size, mtime) in files {
+            self.index_found(root, &path, size, mtime, scan_id, &mut summary)
+                .await?;
+        }
+        summary.removed += self.index.prune_unseen_under(&dir_str, scan_id)? as u64;
+        if summary.new_or_changed > 0 {
+            self.wake_worker.notify_one();
+        }
+        Ok(summary)
+    }
+
+    /// Forgets a file or directory (relative to a root) that was removed.
+    pub fn forget(&self, root: &str, rel: &str, is_dir: bool) -> Result<u64> {
+        let Some((cfg, _)) = self.root_config(root) else {
+            anyhow::bail!("no root named {root}");
+        };
+        let path = cfg.path.join(rel);
+        let Some(p) = path.to_str() else { return Ok(0) };
+        let n = if is_dir {
+            self.index.remove_under(p)?
+        } else {
+            self.index.remove_path(p)?
+        };
+        Ok(n as u64)
+    }
+
+    /// A full scan that starts after any scan already running, so it sees
+    /// everything up to now (scan_all returns at once if one is running).
+    pub async fn scan_all_fresh(&self) -> Result<ScanSummary> {
+        while self.state().scan.running {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        self.scan_all().await
     }
 
     /// Tags the next queued file, if any.

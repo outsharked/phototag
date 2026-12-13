@@ -24,10 +24,50 @@ pub struct ServiceSettings {
     pub cache_dir: PathBuf,
     /// Address the web UI listens on.
     pub listen_addr: String,
-    /// Seconds between scans of the roots for new or changed files.
-    pub scan_interval_secs: u64,
+    /// Seconds between full scans of the roots. Default: daily, or weekly
+    /// when a change feed is configured (it covers changes in between).
+    pub scan_interval_secs: Option<u64>,
     /// Attempts per file before it stays `failed` (until retried by hand).
     pub max_attempts: i64,
+    /// Optional fsfeed change feed (see FeedConfig).
+    pub changes: Option<FeedConfig>,
+}
+
+/// An fsfeed server (github.com/jamietre/fsfeed) on the machine that owns the
+/// photos. phototag polls it for changed paths instead of relying on
+/// inotify, which doesn't work over SMB/NFS.
+#[derive(Debug, Clone, Deserialize)]
+pub struct FeedConfig {
+    /// Base URL, e.g. http://nas:8095
+    pub url: String,
+    /// Environment variable holding the bearer token (kept out of the TOML).
+    #[serde(default = "default_token_env")]
+    pub token_env: String,
+    /// Seconds between polls.
+    #[serde(default = "default_feed_interval")]
+    pub interval_secs: u64,
+    /// fsfeed root name -> phototag root name.
+    pub roots: std::collections::BTreeMap<String, String>,
+}
+
+fn default_token_env() -> String {
+    "PHOTOTAG_FSFEED_TOKEN".into()
+}
+
+fn default_feed_interval() -> u64 {
+    300
+}
+
+impl ServiceSettings {
+    /// The full-scan interval in effect.
+    pub fn scan_interval(&self) -> std::time::Duration {
+        let default = if self.changes.is_some() {
+            7 * 24 * 3600
+        } else {
+            24 * 3600
+        };
+        std::time::Duration::from_secs(self.scan_interval_secs.unwrap_or(default))
+    }
 }
 
 impl Default for ServiceSettings {
@@ -36,7 +76,8 @@ impl Default for ServiceSettings {
             index_path: "phototag-index.db".into(),
             cache_dir: "phototag-cache".into(),
             listen_addr: "0.0.0.0:8081".into(),
-            scan_interval_secs: 24 * 60 * 60,
+            scan_interval_secs: None,
+            changes: None,
             max_attempts: 3,
         }
     }

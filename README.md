@@ -82,6 +82,15 @@ listen address (default `0.0.0.0:8081`), how often the roots are rescanned
   retry), a page per photo (preview, keywords by source, add/remove,
   re-tag), keyword search, and a config page.
 
+**Libraries on a NAS.** Watching files doesn't work over SMB or NFS, so
+for a library mounted from a NAS, run
+[fsfeed](https://github.com/jamietre/fsfeed) on the NAS and add a
+`[service.changes]` section (see `phototag-watch.example.toml`). phototag
+then polls it every few minutes for changed paths, checks each against the
+disk, and rescans a root when fsfeed asks. The full rescan then defaults to
+weekly instead of daily. The dashboard shows the feed's last poll and any
+error.
+
 The UI has no login: put it on a trusted network or behind your own
 authentication.
 

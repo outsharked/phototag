@@ -26,5 +26,15 @@ debounce_ms = 2000
 index_path = "/data/phototag-index.db"   # SQLite cache; rebuildable from the files
 cache_dir = "/data/cache"                # thumbnails; keep on local disk
 listen_addr = "0.0.0.0:8081"
-scan_interval_secs = 86400               # rescan roots for new/changed files daily
+# scan_interval_secs = 86400             # full rescan; default daily, weekly with [service.changes]
 max_attempts = 3                         # per file, before it stays "failed"
+
+# Optional: poll an fsfeed server (https://github.com/jamietre/fsfeed) on the
+# machine that owns the photos for what changed, every interval_secs. Useful
+# when the library is mounted over SMB/NFS, where filesystem watching doesn't
+# work. The token comes from the environment variable named by token_env.
+# [service.changes]
+# url = "http://nas:8095"
+# token_env = "PHOTOTAG_FSFEED_TOKEN"
+# interval_secs = 300
+# roots = { pictures = "pictures" }     # fsfeed root = phototag root
