@@ -56,6 +56,16 @@ committed to this repo is a generic example with placeholder values.
 - `phototag-watch` is cross-compiled for `armv7-unknown-linux-gnueabihf` and
   deployed to the NAS hosting the photo library as a systemd service.
 
+## Development prerequisites
+
+- **`exiftool` must be on `PATH`** (Debian/Ubuntu: `libimage-exiftool-perl`).
+  `phototag-watch` and its tests run it for every metadata read and write; the
+  exif tests fail without it.
+- `phototag-watch` keeps one `exiftool -stay_open` process alive
+  (`exif::ExifTool`) instead of spawning one per file. In that mode `--`
+  can't end options, because it would make the `-execute` lines that follow
+  into file names. Paths starting with `-` get a `./` prefix instead.
+
 ## Documentation
 
 - Design specs: `docs/specs/`

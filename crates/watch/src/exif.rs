@@ -1,39 +1,264 @@
+//! Reading and writing keywords with exiftool.
+//!
+//! One `exiftool -stay_open True -@ -` process is kept alive and reused for
+//! every file: starting Perl and exiftool per file is the slow part, and it
+//! adds up over a ~40k-photo library on a network share. Commands go through
+//! a blocking mutex on a `spawn_blocking` thread (not tokio pipes), so the
+//! shared process works from any tokio runtime, including each test's own.
+
+use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{bail, Context, Result};
-use tokio::process::Command;
 
-/// Returns the file's current `IPTC:Keywords` list (empty if none set).
-pub async fn read_keywords(path: &Path) -> Result<Vec<String>> {
-    let output = Command::new("exiftool")
-        .arg("-charset")
-        .arg("iptc=UTF8")
-        .arg("-j")
-        .arg("-IPTC:Keywords")
-        .arg("--")
-        .arg(path)
-        .output()
-        .await
-        .context("running exiftool -j -IPTC:Keywords")?;
+struct Proc {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    stderr: BufReader<ChildStderr>,
+    seq: u64,
+}
 
-    if !output.status.success() {
-        bail!(
-            "exiftool exited with {} for {}: {}",
-            output.status,
-            path.display(),
-            String::from_utf8_lossy(&output.stderr)
-        );
+impl Proc {
+    fn spawn() -> Result<Proc> {
+        let mut cmd = Command::new("exiftool");
+        cmd.args(["-stay_open", "True", "-@", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        // With -stay_open, exiftool keeps polling stdin after EOF, so it would
+        // outlive us (a short `--backfill` run would leave a Perl process
+        // behind each time). Have the kernel kill it when our thread exits.
+        #[cfg(target_os = "linux")]
+        unsafe {
+            use std::os::unix::process::CommandExt;
+            cmd.pre_exec(|| {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = cmd
+            .spawn()
+            .context("starting exiftool (is it installed?)")?;
+        Ok(Proc {
+            stdin: child.stdin.take().context("exiftool stdin")?,
+            stdout: BufReader::new(child.stdout.take().context("exiftool stdout")?),
+            stderr: BufReader::new(child.stderr.take().context("exiftool stderr")?),
+            child,
+            seq: 0,
+        })
     }
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let parsed: Vec<serde_json::Value> = serde_json::from_str(&stdout)
-        .with_context(|| format!("parsing exiftool JSON output for {}", path.display()))?;
-    let obj = parsed
-        .into_iter()
-        .next()
-        .with_context(|| format!("exiftool returned no JSON object for {}", path.display()))?;
+    /// Runs one command (one argument per line, as `-@ -` expects) and
+    /// returns its (stdout, stderr). exiftool prints `{readyN}` on stdout
+    /// when a command is done; `-echo4` puts our own marker on stderr after
+    /// processing, so both streams can be read to a known end.
+    fn exec(&mut self, args: &[String]) -> Result<(String, String)> {
+        self.seq += 1;
+        let ready = format!("{{ready{}}}", self.seq);
+        let done = format!("{{done{}}}", self.seq);
+        let mut script = String::new();
+        for a in args {
+            script.push_str(a);
+            script.push('\n');
+        }
+        script.push_str(&format!("-echo4\n{done}\n-execute{}\n", self.seq));
+        self.stdin.write_all(script.as_bytes())?;
+        self.stdin.flush()?;
+        Ok((
+            read_until_marker(&mut self.stdout, &ready)?,
+            read_until_marker(&mut self.stderr, &done)?,
+        ))
+    }
+}
 
-    Ok(match obj.get("Keywords") {
+fn read_until_marker(r: &mut impl BufRead, marker: &str) -> Result<String> {
+    let mut out = String::new();
+    loop {
+        let mut line = String::new();
+        if r.read_line(&mut line)? == 0 {
+            bail!("exiftool exited unexpectedly");
+        }
+        if line.trim_end() == marker {
+            return Ok(out);
+        }
+        out.push_str(&line);
+    }
+}
+
+/// A shared, long-lived exiftool process. Cheap to clone.
+#[derive(Clone, Default)]
+pub struct ExifTool {
+    proc: Arc<Mutex<Option<Proc>>>,
+}
+
+impl ExifTool {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Runs a command, starting exiftool if needed. If the process has died
+    /// (I/O error or EOF), it is restarted once and the command retried.
+    fn run_blocking(&self, args: &[String]) -> Result<(String, String)> {
+        for a in args {
+            if a.contains('\n') || a.contains('\r') {
+                bail!("exiftool argument contains a line break: {a:?}");
+            }
+        }
+        let mut guard = self.proc.lock().unwrap_or_else(|e| e.into_inner());
+        for attempt in 0..2 {
+            if guard.is_none() {
+                *guard = Some(Proc::spawn()?);
+            }
+            match guard.as_mut().expect("just set").exec(args) {
+                Ok(out) => return Ok(out),
+                Err(e) => {
+                    if let Some(mut p) = guard.take() {
+                        let _ = p.child.kill();
+                        let _ = p.child.wait();
+                    }
+                    if attempt == 1 {
+                        return Err(e.context("exiftool failed twice"));
+                    }
+                    tracing::warn!("exiftool process failed ({e:#}); restarting");
+                }
+            }
+        }
+        unreachable!()
+    }
+
+    async fn run(&self, args: Vec<String>) -> Result<(String, String)> {
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || this.run_blocking(&args))
+            .await
+            .context("exiftool task panicked")?
+    }
+
+    /// The file's keywords: `IPTC:Keywords` and `XMP-dc:Subject` together,
+    /// IPTC order first, duplicates dropped (empty if neither is set). Both
+    /// are read because PNG has no IPTC, and other tools may set only one.
+    pub async fn read_keywords(&self, path: &Path) -> Result<Vec<String>> {
+        let args = vec![
+            "-charset".into(),
+            "iptc=UTF8".into(),
+            "-j".into(),
+            "-IPTC:Keywords".into(),
+            "-XMP-dc:Subject".into(),
+            path_arg(path)?,
+        ];
+        let (stdout, stderr) = self.run(args).await?;
+        if let Some(err) = error_line(&stderr) {
+            bail!("exiftool could not read {}: {err}", path.display());
+        }
+        let parsed: Vec<serde_json::Value> = serde_json::from_str(&stdout)
+            .with_context(|| format!("parsing exiftool JSON output for {}", path.display()))?;
+        let obj = parsed
+            .into_iter()
+            .next()
+            .with_context(|| format!("exiftool returned no JSON object for {}", path.display()))?;
+
+        let mut out: Vec<String> = Vec::new();
+        for key in ["Keywords", "Subject"] {
+            for kw in json_list(obj.get(key), key, path)? {
+                if !out.contains(&kw) {
+                    out.push(kw);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Replaces the file's keyword list with `keywords`, in place (no
+    /// `_original` backup) and keeping the file's modification time. Writes
+    /// both `IPTC:Keywords` and `XMP-dc:Subject`, except for PNG, which has
+    /// no IPTC block and gets XMP only.
+    pub async fn write_keywords(&self, path: &Path, keywords: &[String]) -> Result<()> {
+        if keywords.is_empty() {
+            bail!(
+                "refusing to write an empty keyword list to {}",
+                path.display()
+            );
+        }
+        let png = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("png"));
+
+        let mut args: Vec<String> = vec![
+            "-overwrite_original".into(),
+            "-P".into(),
+            "-charset".into(),
+            "iptc=UTF8".into(),
+        ];
+        for kw in keywords {
+            if !png {
+                args.push(format!("-IPTC:Keywords={kw}"));
+            }
+            args.push(format!("-XMP-dc:Subject={kw}"));
+        }
+        args.push(path_arg(path)?);
+
+        let (stdout, stderr) = self.run(args).await?;
+        if let Some(err) = error_line(&stderr) {
+            bail!("exiftool could not write {}: {err}", path.display());
+        }
+        if !(stdout.contains("1 image files updated") || stdout.contains("1 image files unchanged"))
+        {
+            bail!(
+                "exiftool did not update {}: {}{}",
+                path.display(),
+                stdout.trim(),
+                stderr.trim()
+            );
+        }
+        Ok(())
+    }
+
+    /// Kills the running exiftool process, to test the restart path.
+    #[doc(hidden)]
+    pub fn kill_for_test(&self) {
+        if let Some(p) = self.proc.lock().unwrap().as_mut() {
+            let _ = p.child.kill();
+            let _ = p.child.wait();
+        }
+    }
+}
+
+impl Drop for Proc {
+    fn drop(&mut self) {
+        // exiftool -stay_open keeps polling stdin even after EOF or
+        // "-stay_open False" without -execute, so waiting for a clean exit
+        // can hang; it holds no state worth flushing, so just end it.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The path as an exiftool argument. `--` can't be used to end options in
+/// `-stay_open` mode (it would turn the `-echo4`/`-execute` lines that follow
+/// into file names), so a relative path starting with `-` gets `./` instead.
+fn path_arg(path: &Path) -> Result<String> {
+    let s = path
+        .to_str()
+        .with_context(|| format!("path is not valid UTF-8: {}", path.display()))?;
+    Ok(if s.starts_with('-') {
+        format!("./{s}")
+    } else {
+        s.to_string()
+    })
+}
+
+/// The first `Error:` line exiftool printed, if any (warnings are ignored).
+fn error_line(stderr: &str) -> Option<&str> {
+    stderr.lines().find(|l| l.trim_start().starts_with("Error"))
+}
+
+fn json_list(value: Option<&serde_json::Value>, key: &str, path: &Path) -> Result<Vec<String>> {
+    Ok(match value {
         None => Vec::new(),
         Some(serde_json::Value::Array(arr)) => {
             let mut keywords = Vec::with_capacity(arr.len());
@@ -41,7 +266,7 @@ pub async fn read_keywords(path: &Path) -> Result<Vec<String>> {
                 match json_value_to_keyword(v) {
                     Some(kw) => keywords.push(kw),
                     None => bail!(
-                        "unexpected element in Keywords array for {}: {:?}",
+                        "unexpected element in {key} array for {}: {:?}",
                         path.display(),
                         v
                     ),
@@ -52,7 +277,7 @@ pub async fn read_keywords(path: &Path) -> Result<Vec<String>> {
         Some(v) => match json_value_to_keyword(v) {
             Some(kw) => vec![kw],
             None => bail!(
-                "unexpected JSON shape for Keywords tag on {}: {:?}",
+                "unexpected JSON shape for {key} on {}: {:?}",
                 path.display(),
                 v
             ),
@@ -87,45 +312,25 @@ fn json_value_to_keyword(value: &serde_json::Value) -> Option<String> {
     }
 }
 
-/// Convenience predicate built on `read_keywords`: true if the file has
-/// any `IPTC:Keywords` value at all, regardless of content.
+/// The process-wide exiftool used by the free functions below.
+pub fn shared() -> &'static ExifTool {
+    static SHARED: OnceLock<ExifTool> = OnceLock::new();
+    SHARED.get_or_init(ExifTool::new)
+}
+
+/// [`ExifTool::read_keywords`] on the shared process.
+pub async fn read_keywords(path: &Path) -> Result<Vec<String>> {
+    shared().read_keywords(path).await
+}
+
+/// True if the file has any keyword at all, regardless of content.
 pub async fn has_keywords(path: &Path) -> Result<bool> {
     Ok(!read_keywords(path).await?.is_empty())
 }
 
-/// Writes `keywords` into the file's `IPTC:Keywords` and `XMP-dc:Subject`
-/// fields in place (no `_original` backup file).
+/// [`ExifTool::write_keywords`] on the shared process.
 pub async fn write_keywords(path: &Path, keywords: &[String]) -> Result<()> {
-    if keywords.is_empty() {
-        bail!(
-            "refusing to write an empty keyword list to {}",
-            path.display()
-        );
-    }
-
-    let mut cmd = Command::new("exiftool");
-    cmd.arg("-overwrite_original");
-    cmd.arg("-charset").arg("iptc=UTF8");
-    for kw in keywords {
-        cmd.arg(format!("-IPTC:Keywords={kw}"));
-        cmd.arg(format!("-XMP-dc:Subject={kw}"));
-    }
-    cmd.arg("--");
-    cmd.arg(path);
-
-    let output = cmd
-        .output()
-        .await
-        .context("running exiftool to write keywords")?;
-    if !output.status.success() {
-        bail!(
-            "exiftool exited with {} for {}: {}",
-            output.status,
-            path.display(),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    Ok(())
+    shared().write_keywords(path, keywords).await
 }
 
 #[cfg(test)]
@@ -343,5 +548,127 @@ mod tests {
             read_keywords(&path).await.unwrap(),
             vec!["dog".to_string(), "beach".to_string(), "sunset".to_string()]
         );
+    }
+
+    fn make_image(dir: &tempfile::TempDir, name: &str) -> std::path::PathBuf {
+        let path = dir.path().join(name);
+        image::RgbImage::new(4, 4)
+            .save(&path)
+            .expect("save test image");
+        path
+    }
+
+    fn kws(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[tokio::test]
+    async fn png_round_trips_via_xmp() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = make_image(&dir, "a.png");
+        let tool = ExifTool::new();
+        tool.write_keywords(&path, &kws(&["beach", "dog"]))
+            .await
+            .unwrap();
+        assert_eq!(
+            tool.read_keywords(&path).await.unwrap(),
+            kws(&["beach", "dog"])
+        );
+        assert_eq!(read_tag(&path, "XMP-dc:Subject").await, "beach, dog");
+    }
+
+    #[tokio::test]
+    async fn tiff_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = make_image(&dir, "a.tif");
+        let tool = ExifTool::new();
+        tool.write_keywords(&path, &kws(&["forest", "deer"]))
+            .await
+            .unwrap();
+        assert_eq!(
+            tool.read_keywords(&path).await.unwrap(),
+            kws(&["forest", "deer"])
+        );
+    }
+
+    #[tokio::test]
+    async fn rewriting_replaces_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = make_image(&dir, "a.jpg");
+        let tool = ExifTool::new();
+        tool.write_keywords(&path, &kws(&["a", "b", "c"]))
+            .await
+            .unwrap();
+        tool.write_keywords(&path, &kws(&["a", "c"])).await.unwrap();
+        assert_eq!(tool.read_keywords(&path).await.unwrap(), kws(&["a", "c"]));
+        assert_eq!(read_tag(&path, "XMP-dc:Subject").await, "a, c");
+    }
+
+    #[tokio::test]
+    async fn write_keeps_modification_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = make_image(&dir, "a.jpg");
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        ExifTool::new()
+            .write_keywords(&path, &kws(&["x"]))
+            .await
+            .unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), old);
+    }
+
+    #[tokio::test]
+    async fn reads_xmp_only_keywords() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = make_image(&dir, "a.jpg");
+        let status = std::process::Command::new("exiftool")
+            .args(["-overwrite_original", "-XMP-dc:Subject=only-xmp", "--"])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(read_keywords(&path).await.unwrap(), kws(&["only-xmp"]));
+    }
+
+    #[tokio::test]
+    async fn restarts_after_the_process_dies() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = make_image(&dir, "a.jpg");
+        let tool = ExifTool::new();
+        tool.write_keywords(&path, &kws(&["one"])).await.unwrap();
+        tool.kill_for_test();
+        assert_eq!(tool.read_keywords(&path).await.unwrap(), kws(&["one"]));
+    }
+
+    #[tokio::test]
+    async fn missing_file_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = ExifTool::new();
+        assert!(tool
+            .read_keywords(&dir.path().join("nope.jpg"))
+            .await
+            .is_err());
+        assert!(tool
+            .write_keywords(&dir.path().join("nope.jpg"), &kws(&["x"]))
+            .await
+            .is_err());
+        // The process is still usable afterwards.
+        let path = make_image(&dir, "a.jpg");
+        assert!(tool.read_keywords(&path).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn line_breaks_in_keywords_are_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = make_image(&dir, "a.jpg");
+        assert!(ExifTool::new()
+            .write_keywords(&path, &kws(&["a\n-execute"]))
+            .await
+            .is_err());
     }
 }
