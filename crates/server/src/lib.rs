@@ -1,5 +1,6 @@
 pub mod config;
 pub mod llm_client;
+pub mod resize;
 pub mod tag;
 
 use anyhow::Result;
@@ -11,11 +12,14 @@ use llm_client::GatewayClient;
 #[derive(Clone)]
 pub struct AppState {
     pub gateway: GatewayClient,
+    /// See `ServerConfig::max_edge`.
+    pub max_edge: u32,
 }
 
 pub async fn create_app_state(config: ServerConfig) -> Result<AppState> {
     Ok(AppState {
         gateway: GatewayClient::new(&config),
+        max_edge: config.max_edge,
     })
 }
 

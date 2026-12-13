@@ -6,12 +6,21 @@ use phototag_server::config::ServerConfig;
 use phototag_server::{build_router, create_app_state};
 use tokio::net::TcpListener;
 
+fn tiny_jpeg() -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(4, 4)
+        .write_to(&mut out, image::ImageFormat::Jpeg)
+        .expect("encode jpeg");
+    out.into_inner()
+}
+
 async fn spawn_phototag_server(gateway_url: String) -> String {
     let config = ServerConfig {
         listen_addr: "127.0.0.1:0".into(),
         gateway_url,
         gateway_model: "test-model".into(),
         gateway_timeout_secs: 5,
+        max_edge: 1280,
         prompt: None,
     };
     let state = create_app_state(config).await.expect("create_app_state");
@@ -36,7 +45,7 @@ async fn tag_endpoint_returns_keywords_on_success() {
     let response = client
         .post(format!("{server_url}/tag"))
         .header("content-type", "image/jpeg")
-        .body(vec![0xff, 0xd8, 0xff]) // not a real JPEG — the server never decodes it
+        .body(tiny_jpeg())
         .send()
         .await
         .expect("POST /tag");
@@ -55,7 +64,7 @@ async fn tag_endpoint_returns_bad_gateway_when_upstream_fails() {
     let response = client
         .post(format!("{server_url}/tag"))
         .header("content-type", "image/jpeg")
-        .body(vec![0xff, 0xd8, 0xff])
+        .body(tiny_jpeg())
         .send()
         .await
         .expect("POST /tag");
@@ -77,4 +86,20 @@ async fn tag_endpoint_rejects_empty_body() {
         .expect("POST /tag");
 
     assert_eq!(response.status(), 400);
+}
+
+#[tokio::test]
+async fn tag_endpoint_rejects_undecodable_image() {
+    let gateway_url = spawn_mock_gateway("dog, beach").await;
+    let server_url = spawn_phototag_server(gateway_url).await;
+
+    let response = reqwest::Client::new()
+        .post(format!("{server_url}/tag"))
+        .header("content-type", "image/heic")
+        .body(b"not an image we can decode".to_vec())
+        .send()
+        .await
+        .expect("POST /tag");
+
+    assert_eq!(response.status(), 422);
 }

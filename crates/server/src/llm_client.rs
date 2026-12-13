@@ -4,9 +4,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::ServerConfig;
 
-pub const DEFAULT_PROMPT: &str = "List 3 to 8 concise keywords describing the objects, \
-scene, and setting visible in this image. Respond with ONLY a comma-separated list of \
-lowercase keywords and nothing else — no numbering, no sentences, no explanation.";
+/// Setting first, then subjects and activities, and searchable words over textures: compared
+/// on 28 library photos against an "objects, scene, and setting" prompt, it stopped trading
+/// the setting for detail ("beach" over "gravel") and named what people were doing.
+pub const DEFAULT_PROMPT: &str = "List 3 to 8 concise keywords for this photo. Start with \
+the setting or location (for example: beach, kitchen, forest, concert, city street), then \
+the main subjects and what they are doing. Prefer words a person would search for over \
+textures, colours or minor details. Respond with ONLY a comma-separated list of lowercase \
+keywords and nothing else — no numbering, no sentences, no explanation.";
 
 #[derive(Clone)]
 pub struct GatewayClient {
@@ -215,7 +220,11 @@ fn clean_keywords(list: Vec<String>) -> Vec<String> {
         .map(|k| normalize_keyword(&k))
         .filter(|k| !k.is_empty())
         .filter(|k| is_plausible_keyword(k))
-        .filter(|k| seen.insert(k.to_lowercase()))
+        // Lowercased here rather than trusting the prompt: models still slip
+        // in "DIY" or "Mediterranean landscape" now and then. After the
+        // plausibility check, which looks at the model's own wording.
+        .map(|k| k.to_lowercase())
+        .filter(|k| seen.insert(k.clone()))
         .collect()
 }
 
@@ -289,6 +298,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parse_keywords_lowercases_and_dedupes_by_case() {
+        assert_eq!(
+            parse_keywords("DIY, Mediterranean Landscape, diy, beach"),
+            vec!["diy", "mediterranean landscape", "beach"]
+        );
+    }
+
+    #[test]
     fn parse_keywords_handles_comma_separated_text() {
         assert_eq!(
             parse_keywords("dog, beach, sunset"),
@@ -306,7 +323,7 @@ mod tests {
 
     #[test]
     fn parse_keywords_dedupes_case_insensitively() {
-        assert_eq!(parse_keywords("Dog, dog, DOG"), vec!["Dog"]);
+        assert_eq!(parse_keywords("Dog, dog, DOG"), vec!["dog"]);
     }
 
     #[test]
@@ -410,7 +427,7 @@ mod tests {
     fn parse_keywords_reduces_apology_refusal_to_single_fragment() {
         assert_eq!(
             parse_keywords("I'm sorry, but I cannot help with that request as it violates policy."),
-            vec!["I'm sorry"]
+            vec!["i'm sorry"]
         );
     }
 
@@ -420,7 +437,7 @@ mod tests {
             parse_keywords(
                 "Unfortunately, I am not able to process this image due to content policy restrictions."
             ),
-            vec!["Unfortunately"]
+            vec!["unfortunately"]
         );
     }
 }

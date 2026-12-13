@@ -36,7 +36,39 @@ pub async fn tag_handler(
         .unwrap_or("image/jpeg")
         .to_string();
 
-    match state.gateway.extract_keywords(&body, &content_type).await {
+    let max_edge = state.max_edge;
+    let prepared = match tokio::task::spawn_blocking(move || {
+        crate::resize::prepare(&body, &content_type, max_edge)
+    })
+    .await
+    {
+        Ok(Ok(p)) => p,
+        Ok(Err(e)) => {
+            tracing::warn!("could not prepare image: {e:#}");
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(ErrorBody {
+                    error: format!("could not prepare image: {e:#}"),
+                }),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorBody {
+                    error: format!("resize task failed: {e}"),
+                }),
+            )
+                .into_response();
+        }
+    };
+
+    match state
+        .gateway
+        .extract_keywords(&prepared.bytes, &prepared.content_type)
+        .await
+    {
         Ok(keywords) => (StatusCode::OK, Json(TagResponse { keywords })).into_response(),
         Err(e) => {
             tracing::warn!("tag request failed: {e:#}");

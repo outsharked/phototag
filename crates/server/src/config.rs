@@ -21,6 +21,16 @@ pub struct ServerConfig {
     #[arg(long, env = "PHOTOTAG_GATEWAY_TIMEOUT_SECS", default_value_t = 120)]
     pub gateway_timeout_secs: u64,
 
+    /// Longest edge, in pixels, an image is downscaled to before it is sent
+    /// to the model (aspect ratio kept, EXIF orientation applied, re-encoded
+    /// as JPEG). Vision models' cost grows with pixel count: a 12 MP photo is
+    /// ~10k image tokens and can exhaust GPU memory, while keywords come out
+    /// the same at ~1080p (tested on 28 photos: 720p was 2x faster but
+    /// sometimes swapped the setting, e.g. "shoreline", for a texture). 0 sends
+    /// images unchanged.
+    #[arg(long, env = "PHOTOTAG_MAX_EDGE", default_value_t = 1920)]
+    pub max_edge: u32,
+
     /// Overrides the built-in keyword-extraction prompt.
     #[arg(long, env = "PHOTOTAG_PROMPT")]
     pub prompt: Option<String>,

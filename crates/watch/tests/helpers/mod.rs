@@ -60,6 +60,7 @@ pub async fn spawn_phototag_server(gateway_url: String) -> String {
         gateway_url,
         gateway_model: "test-model".into(),
         gateway_timeout_secs: 5,
+        max_edge: 1280,
         prompt: None,
     };
     let state = create_app_state(config).await.expect("create_app_state");

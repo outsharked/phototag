@@ -10,6 +10,7 @@ fn test_config(gateway_url: String) -> ServerConfig {
         gateway_url,
         gateway_model: "test-model".into(),
         gateway_timeout_secs: 5,
+        max_edge: 1280,
         prompt: None,
     }
 }
