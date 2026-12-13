@@ -45,6 +45,7 @@ pub fn router(state: WebState) -> Router {
         .route("/resume", post(resume))
         .route("/scan", post(scan))
         .route("/history", get(history))
+        .route("/search", get(search))
         .route("/retry/{id}", post(retry))
         .route("/photo/{id}", get(photo))
         .route("/photo/{id}/add", post(add_keyword))
@@ -248,7 +249,10 @@ pub fn chips(row: &FileRow) -> Vec<ChipView> {
         .iter()
         .map(|k| ChipView {
             text: k.keyword.clone(),
-            href: format!("/search?q={}", url_encode(&k.keyword)),
+            href: format!(
+                "/search?q={}",
+                url_encode(&crate::index::keyword_query(&k.keyword))
+            ),
             source: k.source.as_str(),
         })
         .collect()
@@ -380,6 +384,69 @@ async fn retry(State(st): State<WebState>, Path(id): Path<i64>) -> WebResult<Res
         html_escape(&file.path)
     ))
     .into_response())
+}
+
+// ---------- search ----------
+
+#[derive(serde::Deserialize, Default)]
+struct SearchQuery {
+    q: Option<String>,
+    status: Option<String>,
+    page: Option<i64>,
+}
+
+pub struct StatusOption {
+    pub value: &'static str,
+    pub label: &'static str,
+    pub selected: bool,
+}
+
+#[derive(Template)]
+#[template(path = "search.html")]
+struct SearchPage {
+    nav: &'static str,
+    q: String,
+    statuses: Vec<StatusOption>,
+    tiles: Vec<TileView>,
+    pager: Pager,
+}
+
+async fn search(
+    State(st): State<WebState>,
+    axum::extract::Query(q): axum::extract::Query<SearchQuery>,
+) -> WebResult<Html<String>> {
+    let query = q.q.unwrap_or_default();
+    let status_str = q.status.unwrap_or_default();
+    let status = crate::index::Status::parse(&status_str);
+    let page = q.page.unwrap_or(0).max(0);
+    let results = st.service.index.search(&query, status, page, PER_PAGE)?;
+    let t = now();
+    let base = format!(
+        "/search?q={}&status={}",
+        url_encode(&query),
+        url_encode(status.map(|s| s.as_str()).unwrap_or(""))
+    );
+    let statuses = [
+        ("", "Any status"),
+        ("tagged", "Tagged"),
+        ("pending", "To do"),
+        ("failed", "Failed"),
+        ("skipped", "Skipped"),
+    ]
+    .into_iter()
+    .map(|(value, label)| StatusOption {
+        value,
+        label,
+        selected: status.map(|s| s.as_str()).unwrap_or("") == value,
+    })
+    .collect();
+    render(SearchPage {
+        nav: "search",
+        tiles: results.items.iter().map(|r| tile(r, t)).collect(),
+        pager: pager(&results, page, |n| format!("{base}&page={n}")),
+        statuses,
+        q: query,
+    })
 }
 
 // ---------- photo page ----------

@@ -356,3 +356,41 @@ async fn unknown_photo_is_404() {
     assert_eq!(ui.get("/photo/42").await.0, 404);
     assert_eq!(ui.post("/photo/42/retag", &[]).await.0, 404);
 }
+
+#[tokio::test]
+async fn search_page_filters_and_handles_odd_input() {
+    let ui = ui(3).await;
+    ui.service.work_one().await.unwrap();
+
+    let (status, body) = ui.get("/search?q=beach").await;
+    assert_eq!(status, 200);
+    assert!(body.contains("1 photo."), "{body}");
+    let (_, body) = ui.get("/search?q=bea*&status=tagged").await;
+    assert!(body.contains("1 photo."));
+    let (_, body) = ui.get("/search?status=pending").await;
+    assert!(body.contains("2 photos."));
+    assert!(body.contains(r#"<option value="pending" selected>"#));
+    // FTS syntax in the input is just text.
+    let (status, body) = ui.get("/search?q=%22(*)%20NEAR%20AND%20OR%20-x").await;
+    assert_eq!(status, 200);
+    assert!(body.contains("0 photos."));
+    // The query box keeps (escaped) user input.
+    let (_, body) = ui.get("/search?q=%3Cb%3E").await;
+    assert!(!body.contains("<b>"));
+}
+
+#[tokio::test]
+async fn multi_word_chip_links_to_phrase_search() {
+    let ui = ui(1).await;
+    ui.service.work_one().await.unwrap();
+    let (id, _) = first_id(&ui).await;
+    ui.post(&format!("/photo/{id}/add"), &[("keyword", "sea view")])
+        .await;
+    let (_, page) = ui.get(&format!("/photo/{id}")).await;
+    assert!(
+        page.contains(r#"href="/search?q=%22sea%20view%22""#),
+        "{page}"
+    );
+    let (_, body) = ui.get("/search?q=%22sea%20view%22").await;
+    assert!(body.contains("1 photo."));
+}

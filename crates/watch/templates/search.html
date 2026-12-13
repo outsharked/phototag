@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Search{% endblock %}
+{% block content %}
+<h1>Search</h1>
+<form class="row card" method="get" action="/search">
+  <input type="text" name="q" value="{{ q }}" placeholder="beach dog, &quot;sea view&quot;, sun*" style="flex:1; min-width:220px" autofocus>
+  <select name="status">
+    {% for s in statuses %}<option value="{{ s.value }}" {% if s.selected %}selected{% endif %}>{{ s.label }}</option>{% endfor %}
+  </select>
+  <button class="primary" type="submit">Search</button>
+</form>
+<p class="muted">{{ pager.total }} photo{% if pager.total != 1 %}s{% endif %}. Every word must match; quote a phrase; end a word with * to match the start of it.</p>
+{% include "tiles.html" %}
+{% endblock %}

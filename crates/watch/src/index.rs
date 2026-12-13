@@ -755,29 +755,60 @@ fn log_event_tx(
     Ok(())
 }
 
-/// Turns a user query into an FTS5 expression: each whitespace-separated term
-/// is quoted (so punctuation can't break the syntax) and ANDed; a trailing `*`
-/// makes it a prefix match. Returns `None` for an empty query.
+/// Turns a user query into an FTS5 expression. Terms are ANDed; a term in
+/// double quotes is a phrase ("sea view"); a trailing `*` makes a term a
+/// prefix match. Every term is re-quoted, so punctuation and FTS operators in
+/// the input are just text. Returns `None` for an empty query.
 pub fn fts_query(query: &str) -> Option<String> {
-    let terms: Vec<String> = query
-        .split_whitespace()
-        .filter_map(|t| {
-            let prefix = t.ends_with('*');
-            let word: String = t.trim_end_matches('*').replace('"', "");
-            if word.is_empty() {
-                return None;
+    let mut terms = Vec::new();
+    let mut chars = query.chars().peekable();
+    loop {
+        while chars.next_if(|c| c.is_whitespace()).is_some() {}
+        let Some(&first) = chars.peek() else { break };
+        let mut text = String::new();
+        if first == '"' {
+            chars.next();
+            for c in chars.by_ref() {
+                if c == '"' {
+                    break;
+                }
+                text.push(c);
             }
-            Some(if prefix {
-                format!("\"{word}\"*")
-            } else {
-                format!("\"{word}\"")
-            })
-        })
-        .collect();
+        } else {
+            while let Some(c) = chars.next_if(|c| !c.is_whitespace()) {
+                text.push(c);
+            }
+        }
+        let prefix = if first == '"' {
+            chars.next_if_eq(&'*').is_some()
+        } else {
+            text.ends_with('*')
+        };
+        let text = text.trim_end_matches('*').replace('"', "");
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if text.is_empty() {
+            continue;
+        }
+        terms.push(if prefix {
+            format!("\"{text}\"*")
+        } else {
+            format!("\"{text}\"")
+        });
+    }
     if terms.is_empty() {
         None
     } else {
         Some(terms.join(" AND "))
+    }
+}
+
+/// The search query that finds `keyword` exactly as a phrase.
+pub fn keyword_query(keyword: &str) -> String {
+    let k = keyword.replace('"', "");
+    if k.contains(char::is_whitespace) {
+        format!("\"{k}\"")
+    } else {
+        k
     }
 }
 
@@ -983,6 +1014,15 @@ mod tests {
             vec!["/p/3.jpg"]
         );
         assert_eq!(
+            paths(ix.search("\"sea view\"", None, 0, 10).unwrap()),
+            vec!["/p/3.jpg"]
+        );
+        assert!(ix
+            .search("\"view sea\"", None, 0, 10)
+            .unwrap()
+            .items
+            .is_empty());
+        assert_eq!(
             paths(ix.search("BEACH", Some(Status::Tagged), 0, 10).unwrap()),
             vec!["/p/1.jpg"]
         );
@@ -1007,6 +1047,17 @@ mod tests {
             fts_query("a\"b OR (c").as_deref(),
             Some("\"ab\" AND \"OR\" AND \"(c\"")
         );
+        assert_eq!(
+            fts_query("\"sea view\" dog \"sun\"*").as_deref(),
+            Some("\"sea view\" AND \"dog\" AND \"sun\"*")
+        );
+        assert_eq!(
+            fts_query("\"unclosed phrase").as_deref(),
+            Some("\"unclosed phrase\"")
+        );
+        assert_eq!(fts_query("\"\" *").as_deref(), None);
+        assert_eq!(keyword_query("sea view"), "\"sea view\"");
+        assert_eq!(keyword_query("beach"), "beach");
         // Odd input must not be an FTS syntax error.
         let ix = Index::open_in_memory().unwrap();
         assert!(ix.search("\"(*) NEAR AND OR -x", None, 0, 10).is_ok());
