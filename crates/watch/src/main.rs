@@ -67,8 +67,14 @@ async fn main() -> anyhow::Result<()> {
         let svc = service::Service::new(index, ExifTool::new(), settings, cli.paused);
         tokio::spawn(svc.clone().run_scheduler());
         tokio::spawn(svc.clone().run_worker());
-        tracing::info!("phototag-watch service running");
-        tokio::signal::ctrl_c().await?;
+        let app = phototag_watch::web::router(phototag_watch::web::WebState { service: svc });
+        let listener = tokio::net::TcpListener::bind(&config.service.listen_addr).await?;
+        tracing::info!(addr = %config.service.listen_addr, "phototag-watch UI listening");
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = tokio::signal::ctrl_c().await;
+            })
+            .await?;
         return Ok(());
     }
 

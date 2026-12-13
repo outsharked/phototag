@@ -6,3 +6,4 @@ pub mod index;
 pub mod pipeline;
 pub mod service;
 pub mod watcher;
+pub mod web;
