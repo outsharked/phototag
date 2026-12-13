@@ -8,7 +8,7 @@ server_url = "http://phototag-server:8080"
 
 [[roots]]
 name = "pictures"
-path = "/path/to/pictures"
+path = "/photos/pictures"   # as mounted in the container
 
 # [[roots]]
 # name = "second-library"

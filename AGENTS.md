@@ -8,7 +8,8 @@ Local-LLM image keyword tagging. Two Rust binaries in one Cargo workspace:
   takes image bytes, forwards them to a local vision LLM via an
   OpenAI-compatible gateway, and returns a parsed keyword list. No
   filesystem access, no database.
-- **`phototag-watch`** (`crates/watch`) — filesystem watcher + backfill tool.
+- **`phototag-watch`** (`crates/watch`) — service with web UI (`--serve`),
+  filesystem watcher, and backfill tool.
   Watches configured photo library root paths, and for any image with no
   current-version `phototag:v{version}` marker keyword, POSTs it to
   `phototag-server`, then writes the returned keywords into the file's own
@@ -21,6 +22,19 @@ Local-LLM image keyword tagging. Two Rust binaries in one Cargo workspace:
   than the running binary's version, purely additively (existing keywords,
   including ones added by hand, are never removed).
 
+`--serve` (`service.rs`, `web/`) keeps a SQLite index (`index.rs`) of
+every image: status, keywords with their source (existing / ai / user /
+file), an event log, and UI settings overrides (`settings.rs`). The index
+is a rebuildable cache: the files stay the source of truth, so a scan
+recreates it. A background scanner fills it; a single worker tags queued
+files; the UI is server-rendered askama templates (`crates/watch/templates`)
+with vendored htmx (`crates/watch/assets`), no JS build step. The UI
+addresses photos only by index id, never by a path from the browser.
+Keyword edits are read-modify-write on the file under a lock shared with
+the worker, file first, index only after the write succeeds. Removing a
+model keyword writes `phototag:rejected:<kw>` into the file;
+`pipeline::merge_keywords` never re-adds a rejected keyword.
+
 Keywords are written directly into each image's own metadata, so any
 downstream tool (photo library, file browser, search index) picks them up
 without depending on this project. See
@@ -32,6 +46,9 @@ design of the marker/reindex system.
 - **HTTP server:** `axum` (`crates/server`)
 - **HTTP client:** `reqwest` (`crates/watch` → `crates/server`)
 - **Filesystem watching:** `notify` (`crates/watch`)
+- **Index:** SQLite via `rusqlite` (bundled, FTS5 for keyword search)
+- **Web UI:** `axum` + `askama` templates + htmx (vendored)
+- **Images:** `image` (server: downscaling; watch: thumbnails)
 - **Config format:** TOML (`serde` + `toml`)
 - **Logging:** `tracing` + `tracing-subscriber`
 
@@ -41,7 +58,9 @@ design of the marker/reindex system.
 crates/
 ├── common/   — shared API types (tag request/response), config structs
 ├── server/   — `phototag-server` binary
-└── watch/    — `phototag-watch` binary (watch mode + --backfill)
+└── watch/    — `phototag-watch` binary (--serve, watch mode, --backfill)
+    ├── templates/  — askama HTML templates (compiled in)
+    └── assets/     — CSS and vendored htmx (compiled in)
 ```
 
 ## Deployment
@@ -53,8 +72,10 @@ committed to this repo is a generic example with placeholder values.
 
 - `phototag-server` is built as a Docker image and deployed as a
   container-orchestration stack.
-- `phototag-watch` is cross-compiled for `armv7-unknown-linux-gnueabihf` and
-  deployed to the NAS hosting the photo library as a systemd service.
+- `phototag-watch` can run as a container (`docker build --target watch`)
+  with the photo share mounted read-write, or as a plain binary next to the
+  library. Keep its `/data` (index, thumbnails) on local disk, not on the
+  photo share: SQLite over a network filesystem is unreliable.
 
 ## Development prerequisites
 

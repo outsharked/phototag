@@ -5,14 +5,16 @@ Local-LLM image keyword tagging. Two binaries:
 - **`phototag-server`** — stateless HTTP service. `POST /tag` with raw image
   bytes, get back `{"keywords": [...]}`. Calls a configured
   OpenAI-compatible vision model; writes nothing to disk itself.
-- **`phototag-watch`** — watches configured photo library root paths (or,
-  with `--backfill`, walks them once) and for any image without a
+- **`phototag-watch`** — runs as a service with a web UI (`--serve`),
+  watches configured photo library root paths, or (with `--backfill`)
+  walks them once. For any image without a
   current-version `phototag:v...` marker, calls `phototag-server` and
   writes the returned keywords into the file's own
   `IPTC:Keywords`/`XMP-dc:Subject` metadata via `exiftool`, alongside
   whatever keywords (if any) were already there. See "Version tracking"
   below.
 
+See `docs/specs/2026-12-13-web-ui-design.md` for the service and UI.
 See `AGENTS.md` for architecture and conventions, and
 `docs/specs/2026-07-21-phototag-design.md` and
 `docs/specs/2026-07-22-version-marker-reindex-design.md` for the full
@@ -25,6 +27,19 @@ cargo build --release
 ```
 
 `phototag-watch` also needs `exiftool` on `PATH` at runtime.
+
+## Running with Docker
+
+One `Dockerfile` builds both images:
+
+```bash
+docker build -t phototag-server .
+docker build -t phototag-watch --target watch .
+```
+
+`docker-compose.example.yml` runs both: `phototag-watch --serve` with the
+photo library mounted read-write (keywords go into the files), its config
+file, and a `/data` volume on local disk for the index and thumbnails.
 
 ## Running `phototag-server`
 
@@ -44,6 +59,41 @@ cargo run -p phototag-watch -- --config your-config.toml           # watch mode
 cargo run -p phototag-watch -- --config your-config.toml --backfill # one-shot catch-up
 cargo run -p phototag-watch -- --config your-config.toml --backfill --reindex-outdated # also re-tag files from an older phototag-watch version
 ```
+
+## The service and web UI (`--serve`)
+
+```bash
+cargo run -p phototag-watch -- --config your-config.toml --serve [--paused]
+```
+
+The `[service]` config section sets the index path, the thumbnail cache, the
+listen address (default `0.0.0.0:8081`), how often the roots are rescanned
+(default daily) and how many attempts a file gets. The service:
+
+- **scans** the roots at start, on schedule and on demand, recording every
+  image in a SQLite index. Unchanged files (same size and mtime) aren't
+  read again. Files that disappear leave the index; a root that is missing
+  (say, an unmounted share) is left alone rather than emptied;
+- **tags** queued files one at a time, newest first: pending files, then
+  failures with attempts left. A file `phototag-server` can't decode (HTTP
+  422, e.g. HEIC) is marked *skipped*, not retried;
+- **serves the UI**: a dashboard (progress, rate, ETA, pause/resume, scan
+  now, recent activity), history of tagged photos and of failures (with
+  retry), a page per photo (preview, keywords by source, add/remove,
+  re-tag), keyword search, and a config page.
+
+The UI has no login: put it on a trusted network or behind your own
+authentication.
+
+**The index is a cache.** Keywords live in the files; delete the index and
+the next scan rebuilds it. What's lost is history: timings, errors, and
+which keywords came from the model (those found on an already-tagged file
+are shown as "on the file"). Settings changed on the config page are kept
+in the index as overrides of the TOML file; "reset" returns to the file.
+
+**Removing a keyword** the model added writes `phototag:rejected:<keyword>`
+into the file, so re-tagging never adds it back; adding it by hand lifts the
+rejection. Like the version marker, these entries are hidden in the UI.
 
 ## Version tracking
 

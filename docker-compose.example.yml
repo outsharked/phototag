@@ -1,0 +1,27 @@
+# Example: phototag-server (stateless tagger) and phototag-watch (scanner,
+# worker and web UI). Paths and URLs are placeholders.
+services:
+  phototag-server:
+    build: { context: ., target: server }
+    environment:
+      # Any OpenAI-compatible endpoint serving a vision model.
+      PHOTOTAG_GATEWAY_URL: http://llm-gateway:8000/v1
+      PHOTOTAG_GATEWAY_MODEL: qwen3-vl:32b-instruct
+      PHOTOTAG_MAX_EDGE: "1920"
+    restart: unless-stopped
+
+  phototag-watch:
+    build: { context: ., target: watch }
+    # The user must be able to write the photos (keywords go into the files).
+    user: "1000:1000"
+    volumes:
+      - /path/to/pictures:/photos/pictures        # read-write
+      - ./phototag-watch.toml:/config/phototag-watch.toml:ro
+      - phototag-data:/data                        # keep on local disk
+    ports:
+      - "8081:8081"
+    depends_on: [phototag-server]
+    restart: unless-stopped
+
+volumes:
+  phototag-data:
