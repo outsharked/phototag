@@ -200,3 +200,19 @@ async fn paused_worker_waits_until_resumed() {
     }
     assert!(tagged, "worker did not tag after resume");
 }
+
+#[tokio::test]
+async fn nas_thumbnail_dirs_are_not_scanned() {
+    let dir = tempfile::tempdir().unwrap();
+    photo(dir.path(), "a.jpg");
+    let thumbs = dir.path().join("@eaDir").join("a.jpg");
+    std::fs::create_dir_all(&thumbs).unwrap();
+    photo(&thumbs, "SYNOPHOTO_THUMB_XL.jpg");
+    let svc = service(
+        dir.path(),
+        spawn_mock_phototag_server(&["x", "y"]).await,
+        true,
+    );
+    let summary = svc.scan_all().await.unwrap();
+    assert_eq!(summary.seen, 1);
+}

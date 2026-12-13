@@ -17,6 +17,9 @@ path = "/photos/pictures"   # as mounted in the container
 [watch]
 extensions = ["jpg", "jpeg", "png", "tif", "tiff", "webp", "heic"]
 debounce_ms = 2000
+# Directory names skipped everywhere (default: NAS housekeeping such as
+# Synology's @eaDir thumbnails, #recycle, #snapshot).
+# ignore_dirs = ["@eaDir", "#recycle", "#snapshot"]
 
 # Used by `phototag-watch --serve` (the long-running service with the web UI).
 [service]

@@ -513,7 +513,10 @@ async fn list_root(
             anyhow::bail!("{} is not a directory", root.display());
         }
         let mut out = Vec::new();
-        for entry in WalkDir::new(&root) {
+        let walk = WalkDir::new(&root).into_iter().filter_entry(|e| {
+            e.depth() == 0 || !(e.file_type().is_dir() && watch.ignores_dir_name(e.file_name()))
+        });
+        for entry in walk {
             let entry = match entry {
                 Ok(e) => e,
                 Err(e) if e.depth() == 0 => {

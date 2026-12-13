@@ -53,7 +53,22 @@ pub struct RootConfig {
 pub struct WatchSettings {
     pub extensions: Vec<String>,
     pub debounce_ms: u64,
+    /// Directory names skipped entirely (NAS housekeeping: thumbnails,
+    /// recycle bins, snapshots). Synology's `@eaDir` holds JPEG thumbnails of
+    /// every photo, which would otherwise be tagged as photos.
+    pub ignore_dirs: Vec<String>,
 }
+
+/// NAS housekeeping directories (Synology, QNAP) skipped by default.
+pub const DEFAULT_IGNORE_DIRS: &[&str] = &[
+    "@eaDir",
+    "#recycle",
+    "#snapshot",
+    ".SynologyWorkingDirectory",
+    "@tmp",
+    ".@__thumb",
+    "@Recycle",
+];
 
 impl Default for WatchSettings {
     fn default() -> Self {
@@ -68,11 +83,26 @@ impl Default for WatchSettings {
                 "heic".into(),
             ],
             debounce_ms: 2000,
+            ignore_dirs: DEFAULT_IGNORE_DIRS.iter().map(|s| s.to_string()).collect(),
         }
     }
 }
 
 impl WatchSettings {
+    /// True if `path` is inside (or is) an ignored directory.
+    pub fn is_ignored(&self, path: &Path) -> bool {
+        path.components().any(|c| {
+            let c = c.as_os_str().to_string_lossy();
+            self.ignore_dirs.iter().any(|d| *d == c)
+        })
+    }
+
+    /// True if a directory with this name is skipped by walks.
+    pub fn ignores_dir_name(&self, name: &std::ffi::OsStr) -> bool {
+        let name = name.to_string_lossy();
+        self.ignore_dirs.iter().any(|d| *d == name)
+    }
+
     /// True if `path`'s extension (case-insensitive) is in the allow-list.
     pub fn matches_extension(&self, path: &Path) -> bool {
         path.extension()
@@ -147,5 +177,13 @@ path = "/path/to/pictures"
         assert!(settings.matches_extension(Path::new("photo.JPG")));
         assert!(settings.matches_extension(Path::new("photo.heic")));
         assert!(!settings.matches_extension(Path::new("document.pdf")));
+    }
+
+    #[test]
+    fn nas_housekeeping_dirs_are_ignored_by_default() {
+        let settings = WatchSettings::default();
+        assert!(settings.is_ignored(Path::new("/p/2024/@eaDir/a.jpg/SYNOPHOTO_THUMB_XL.jpg")));
+        assert!(settings.is_ignored(Path::new("/p/#recycle/a.jpg")));
+        assert!(!settings.is_ignored(Path::new("/p/2024/eaDir/a.jpg")));
     }
 }

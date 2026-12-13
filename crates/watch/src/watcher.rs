@@ -58,7 +58,7 @@ pub async fn run_watch(config: Config, client: TaggerClient) -> Result<()> {
         tokio::select! {
             maybe_path = rx.recv() => {
                 let Some(path) = maybe_path else { break };
-                if !config.watch.matches_extension(&path) {
+                if !config.watch.matches_extension(&path) || config.watch.is_ignored(&path) {
                     continue;
                 }
                 pending.insert(path, Instant::now() + debounce);

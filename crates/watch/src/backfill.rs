@@ -41,7 +41,10 @@ async fn backfill_root(
     client: &TaggerClient,
     reindex_outdated: bool,
 ) {
-    for entry in WalkDir::new(&root.path) {
+    let walk = WalkDir::new(&root.path).into_iter().filter_entry(|e| {
+        e.depth() == 0 || !(e.file_type().is_dir() && watch.ignores_dir_name(e.file_name()))
+    });
+    for entry in walk {
         let entry = match entry {
             Ok(entry) => entry,
             Err(e) => {
