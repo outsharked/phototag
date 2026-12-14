@@ -382,7 +382,7 @@ def cmd_page(a):
                 f"<span class=err>{html.escape(r['error'] or 'could not read the reply')}</span>"
             cap = f"<p class=cap>{html.escape(r['caption'])}</p>" if r.get("caption") else ""
             cards.append(f"""<label class=card data-v="{html.escape(v)}"><input type=radio name="p{i}" value="{html.escape(v)}">
-<div class=opt>Option {chr(65 + j)} <span class=vname>{html.escape(v)} · {r['seconds']}s</span></div><div>{chips}</div>{cap}</label>""")
+<div class=opt>#{j + 1} <span class=vname>{html.escape(v)} · {r['seconds']}s</span></div><div>{chips}</div>{cap}</label>""")
         rel = os.path.relpath(path, sample["root"])
         try:
             src = thumb_data(path)
