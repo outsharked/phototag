@@ -3,6 +3,7 @@ pub mod client;
 pub mod config;
 pub mod exif;
 pub mod feed;
+pub mod ignore;
 pub mod index;
 pub mod media;
 pub mod pipeline;

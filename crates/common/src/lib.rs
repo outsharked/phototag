@@ -48,6 +48,9 @@ pub struct TranscribeResponse {
     /// The language whisper detected, e.g. "english".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// It is music and the request said to skip that (`?skip_music=true`): not transcribed.
+    #[serde(default)]
+    pub music: bool,
 }
 
 #[cfg(test)]

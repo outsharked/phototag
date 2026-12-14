@@ -14,6 +14,7 @@ use walkdir::WalkDir;
 use crate::client::{TaggerClient, UnprocessableImage};
 use crate::config::{RootConfig, WatchSettings};
 use crate::exif::ExifTool;
+use crate::ignore::IgnoreRules;
 use crate::index::{now, Counts, Index, ScannedFile};
 use crate::pipeline::{is_phototag_keyword, merge_keywords, parse_rejected, rejected_keyword};
 use crate::quiet::QuietWindow;
@@ -97,6 +98,7 @@ const PAUSED_KEY: &str = "paused";
 /// Index markers for transcribed media (video or audio): it has a subtitle sidecar, or whisper heard no speech.
 pub const MARKER_SUBTITLES: &str = "subtitles";
 pub const MARKER_NO_SPEECH: &str = "no-speech";
+pub const MARKER_MUSIC: &str = "music";
 
 fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
@@ -177,13 +179,15 @@ impl Service {
         &self.base
     }
 
-    /// Switches to `s` now. A change of roots or extensions starts a scan.
+    /// Switches to `s` now. A change of what's covered (roots,
+    /// extensions, ignore patterns) starts a scan.
     pub fn set_settings(&self, s: RuntimeSettings) {
         let rescan = {
             let mut cur = self.settings.lock().unwrap();
             let rescan = cur.roots != s.roots
                 || cur.watch.extensions != s.watch.extensions
-                || cur.watch.media_extensions != s.watch.media_extensions;
+                || cur.watch.media_extensions != s.watch.media_extensions
+                || cur.watch.ignore != s.watch.ignore;
             *cur = s;
             rescan
         };
@@ -313,8 +317,15 @@ impl Service {
         let settings = self.settings();
         let scan_id = self.next_scan_id();
         let mut summary = ScanSummary::default();
+        let rules = compile(&settings.watch)?;
         for root in &settings.roots {
-            let listing = list_root(root.path.clone(), settings.watch.clone()).await?;
+            let listing = list_dir(
+                root.path.clone(),
+                root.path.clone(),
+                settings.watch.clone(),
+                rules.clone(),
+            )
+            .await?;
             let files = match listing {
                 Ok(files) => files,
                 Err(e) => {
@@ -427,7 +438,7 @@ impl Service {
             anyhow::bail!("no root named {root}");
         };
         let path = cfg.path.join(rel);
-        if !watch.matches_extension(&path) || watch.is_ignored(Path::new(rel)) {
+        if !watch.matches_extension(&path) || compile(&watch)?.is_ignored(Path::new(rel), false) {
             return Ok(summary);
         }
         match stat(&path) {
@@ -456,7 +467,8 @@ impl Service {
         let Some((cfg, watch)) = self.root_config(root) else {
             anyhow::bail!("no root named {root}");
         };
-        if watch.is_ignored(Path::new(rel)) {
+        let rules = compile(&watch)?;
+        if rules.is_ignored(Path::new(rel), true) {
             return Ok(summary);
         }
         let dir = cfg.path.join(rel);
@@ -468,7 +480,7 @@ impl Service {
             return Ok(summary);
         }
         let scan_id = self.next_scan_id();
-        let files = list_root(dir.clone(), watch).await??;
+        let files = list_dir(cfg.path.clone(), dir.clone(), watch, rules).await??;
         for (path, size, mtime) in files {
             self.index_found(root, &path, size, mtime, scan_id, &mut summary)
                 .await?;
@@ -530,6 +542,13 @@ impl Service {
         else {
             return Ok(WorkResult::Idle);
         };
+        // Queued before the ignore patterns changed, and no scan has dropped it yet: don't write to it.
+        let rules = compile(&settings.watch)?;
+        let ignored = |r: &RootConfig| rules.is_ignored_under(&r.path, Path::new(&path), false);
+        if settings.roots.iter().any(ignored) {
+            self.index.remove_path(&path)?;
+            return Ok(WorkResult::Skipped);
+        }
         self.state().current = Some(CurrentFile {
             id,
             path: path.clone(),
@@ -560,7 +579,8 @@ impl Service {
     }
 
     /// The speech in a video or audio file into a `.srt` sidecar. Too short, silent, or already subtitled: no
-    /// request. No speech: recorded in the index, no sidecar.
+    /// request. No speech, or an audio file that is music: recorded in the index, no sidecar. Video is
+    /// transcribed whatever it sounds like, since home videos often have music playing.
     async fn transcribe_file(&self, id: i64, path: &Path, client: &TaggerClient) -> Result<()> {
         let started = Instant::now();
         if let Some(words) = crate::media::read_sidecar_text(path) {
@@ -587,7 +607,7 @@ impl Service {
             .into());
         }
         let wav = crate::media::extract_wav(path, &std::env::temp_dir().join("phototag")).await?;
-        let t = client.transcribe(wav).await?;
+        let t = client.transcribe(wav, !probe.has_video).await?;
         let ms = started.elapsed().as_millis() as i64;
         let lang = t.language.as_deref().unwrap_or("unknown language");
         match &t.srt {
@@ -614,6 +634,12 @@ impl Service {
                 self.index
                     .mark_transcribed(id, MARKER_SUBTITLES, Some(&words), ms, &detail)?;
                 tracing::info!(path = %path.display(), ms, "transcribed: {detail}");
+            }
+            None if t.music => {
+                let detail = format!("music ({:.0} s), not transcribed", probe.seconds);
+                self.index
+                    .mark_transcribed(id, MARKER_MUSIC, None, ms, &detail)?;
+                tracing::info!(path = %path.display(), ms, "{detail}");
             }
             None => {
                 let detail = format!("no speech in {:.0} s", probe.seconds);
@@ -817,27 +843,35 @@ impl Service {
     }
 }
 
-/// Lists a root's matching files with size and mtime, on a blocking thread
-/// (walking a network share is slow). The outer error is a task failure; the
-/// inner one means the root itself is missing or unreadable.
-async fn list_root(
+fn compile(watch: &WatchSettings) -> Result<IgnoreRules> {
+    watch
+        .ignore_rules()
+        .map_err(|e| anyhow::anyhow!(e.join("; ")))
+}
+
+/// Lists the matching files in `dir` (`root` or a folder in it) with size and mtime, on a blocking
+/// thread (walking a network share is slow). The outer error is a task failure; the inner one means
+/// `dir` itself is missing or unreadable.
+async fn list_dir(
     root: PathBuf,
+    dir: PathBuf,
     watch: WatchSettings,
+    rules: IgnoreRules,
 ) -> Result<Result<Vec<(PathBuf, u64, i64)>>> {
     tokio::task::spawn_blocking(move || -> Result<Vec<(PathBuf, u64, i64)>> {
-        let meta = std::fs::metadata(&root).with_context(|| format!("{}", root.display()))?;
+        let meta = std::fs::metadata(&dir).with_context(|| format!("{}", dir.display()))?;
         if !meta.is_dir() {
-            anyhow::bail!("{} is not a directory", root.display());
+            anyhow::bail!("{} is not a directory", dir.display());
         }
         let mut out = Vec::new();
-        let walk = WalkDir::new(&root).into_iter().filter_entry(|e| {
-            e.depth() == 0 || !(e.file_type().is_dir() && watch.ignores_dir_name(e.file_name()))
+        let walk = WalkDir::new(&dir).into_iter().filter_entry(|e| {
+            e.depth() == 0 || !rules.is_ignored_under(&root, e.path(), e.file_type().is_dir())
         });
         for entry in walk {
             let entry = match entry {
                 Ok(e) => e,
                 Err(e) if e.depth() == 0 => {
-                    return Err(anyhow::anyhow!("listing {}: {e}", root.display()))
+                    return Err(anyhow::anyhow!("listing {}: {e}", dir.display()))
                 }
                 Err(e) => {
                     tracing::warn!("skipping unreadable entry: {e}");

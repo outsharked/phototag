@@ -80,9 +80,13 @@ impl TaggerClient {
             .context("parsing phototag-server response")
     }
 
-    /// Sends a 16 kHz mono WAV; returns the subtitles (`srt: None` when there's no speech).
-    pub async fn transcribe(&self, wav: Vec<u8>) -> Result<TranscribeResponse> {
-        let url = format!("{}/transcribe", self.server_url.trim_end_matches('/'));
+    /// Sends a 16 kHz mono WAV; returns the subtitles (`srt: None` when there's no speech, or with
+    /// `skip_music` when it's `music`).
+    pub async fn transcribe(&self, wav: Vec<u8>, skip_music: bool) -> Result<TranscribeResponse> {
+        let url = format!(
+            "{}/transcribe?skip_music={skip_music}",
+            self.server_url.trim_end_matches('/')
+        );
         let response = self
             .http
             .post(&url)

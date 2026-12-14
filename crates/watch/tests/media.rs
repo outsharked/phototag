@@ -202,3 +202,29 @@ async fn emptying_the_media_list_leaves_media_alone() {
     svc.set_settings(s);
     assert_eq!(svc.scan_all().await.unwrap().seen, 0);
 }
+
+#[tokio::test]
+async fn music_is_left_out_unless_it_is_in_a_video() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let song = clip(dir.path(), "song.mp3", 4, true);
+    let recital = clip(dir.path(), "recital.mp4", 4, true);
+    let (url, _) = spawn_mock_transcriber(Some(helpers::MUSIC)).await;
+    let svc = service(dir.path(), url);
+
+    svc.scan_all().await.unwrap();
+    assert_eq!(svc.work_one().await.unwrap(), WorkResult::Tagged);
+    assert_eq!(svc.work_one().await.unwrap(), WorkResult::Tagged);
+    assert_eq!(svc.work_one().await.unwrap(), WorkResult::Idle);
+
+    let r = row(&svc, &song);
+    assert_eq!(
+        (r.status, r.marker.as_deref()),
+        (Status::Tagged, Some("music"))
+    );
+    assert!(!song.with_extension("srt").exists());
+    assert_eq!(row(&svc, &recital).marker.as_deref(), Some("subtitles"));
+    assert!(recital.with_extension("srt").exists());
+}

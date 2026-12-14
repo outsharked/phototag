@@ -41,8 +41,15 @@ async fn backfill_root(
     client: &TaggerClient,
     reindex_outdated: bool,
 ) {
+    let rules = match watch.ignore_rules() {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::error!(root = %root.name, "not walking root: {}", e.join("; "));
+            return;
+        }
+    };
     let walk = WalkDir::new(&root.path).into_iter().filter_entry(|e| {
-        e.depth() == 0 || !(e.file_type().is_dir() && watch.ignores_dir_name(e.file_name()))
+        e.depth() == 0 || !rules.is_ignored_under(&root.path, e.path(), e.file_type().is_dir())
     });
     for entry in walk {
         let entry = match entry {

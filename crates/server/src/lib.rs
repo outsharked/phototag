@@ -1,6 +1,7 @@
 pub mod cleanup;
 pub mod config;
 pub mod llm_client;
+pub mod music;
 pub mod resize;
 pub mod tag;
 pub mod transcribe;

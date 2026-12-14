@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use serde::Deserialize;
+
+use crate::ignore::IgnoreRules;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
@@ -104,6 +106,8 @@ pub struct WatchSettings {
     /// recycle bins, snapshots). Synology's `@eaDir` holds JPEG thumbnails of
     /// every photo, which would otherwise be tagged as photos.
     pub ignore_dirs: Vec<String>,
+    /// Gitignore-style patterns for what to leave alone, relative to each root (see `ignore.rs`).
+    pub ignore: Vec<String>,
 }
 
 /// NAS housekeeping directories (Synology, QNAP) skipped by default.
@@ -135,23 +139,15 @@ impl Default for WatchSettings {
                 .collect(),
             debounce_ms: 2000,
             ignore_dirs: DEFAULT_IGNORE_DIRS.iter().map(|s| s.to_string()).collect(),
+            ignore: Vec::new(),
         }
     }
 }
 
 impl WatchSettings {
-    /// True if `path` is inside (or is) an ignored directory.
-    pub fn is_ignored(&self, path: &Path) -> bool {
-        path.components().any(|c| {
-            let c = c.as_os_str().to_string_lossy();
-            self.ignore_dirs.iter().any(|d| *d == c)
-        })
-    }
-
-    /// True if a directory with this name is skipped by walks.
-    pub fn ignores_dir_name(&self, name: &std::ffi::OsStr) -> bool {
-        let name = name.to_string_lossy();
-        self.ignore_dirs.iter().any(|d| *d == name)
+    /// What to skip, compiled. Fails with one message per bad pattern.
+    pub fn ignore_rules(&self) -> std::result::Result<IgnoreRules, Vec<String>> {
+        IgnoreRules::new(&self.ignore_dirs, &self.ignore)
     }
 
     /// True if `path` is a photo, video or audio file this service handles.
@@ -187,7 +183,12 @@ pub const DEFAULT_MEDIA_EXTENSIONS: &[&str] = &[
 pub fn load_config(path: &Path) -> Result<Config> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("reading config file {}", path.display()))?;
-    toml::from_str(&text).with_context(|| format!("parsing config file {}", path.display()))
+    let config: Config =
+        toml::from_str(&text).with_context(|| format!("parsing config file {}", path.display()))?;
+    if let Err(errors) = config.watch.ignore_rules() {
+        bail!("config file {}: {}", path.display(), errors.join("; "));
+    }
+    Ok(config)
 }
 
 #[cfg(test)]
@@ -248,9 +249,25 @@ path = "/path/to/pictures"
 
     #[test]
     fn nas_housekeeping_dirs_are_ignored_by_default() {
-        let settings = WatchSettings::default();
-        assert!(settings.is_ignored(Path::new("/p/2024/@eaDir/a.jpg/SYNOPHOTO_THUMB_XL.jpg")));
-        assert!(settings.is_ignored(Path::new("/p/#recycle/a.jpg")));
-        assert!(!settings.is_ignored(Path::new("/p/2024/eaDir/a.jpg")));
+        let rules = WatchSettings::default().ignore_rules().unwrap();
+        assert!(rules.is_ignored(Path::new("#recycle/a.jpg"), false));
+        assert!(!rules.is_ignored(Path::new("2024/a.jpg"), false));
+    }
+
+    #[test]
+    fn a_bad_ignore_pattern_fails_the_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.toml");
+        let load = |ignore: &str| {
+            std::fs::write(
+                &path,
+                format!("server_url = \"http://x\"\n[watch]\nignore = {ignore}\n"),
+            )
+            .unwrap();
+            load_config(&path)
+        };
+        assert_eq!(load(r#"["/code/"]"#).unwrap().watch.ignore, ["/code/"]);
+        let e = format!("{:#}", load(r##"["#trash/"]"##).unwrap_err());
+        assert!(e.contains("#trash/"), "{e}");
     }
 }

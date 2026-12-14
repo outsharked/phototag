@@ -45,6 +45,10 @@ pub async fn run_watch(config: Config, client: TaggerClient) -> Result<()> {
         tracing::warn!("no roots configured, watcher will run but tag nothing");
     }
 
+    let rules = config
+        .watch
+        .ignore_rules()
+        .map_err(|e| anyhow::anyhow!(e.join("; ")))?;
     let debounce = Duration::from_millis(config.watch.debounce_ms);
     let mut pending: HashMap<PathBuf, Instant> = HashMap::new();
 
@@ -58,7 +62,11 @@ pub async fn run_watch(config: Config, client: TaggerClient) -> Result<()> {
         tokio::select! {
             maybe_path = rx.recv() => {
                 let Some(path) = maybe_path else { break };
-                if !config.watch.matches_extension(&path) || config.watch.is_ignored(&path) {
+                let ignored = config
+                    .roots
+                    .iter()
+                    .any(|r| rules.is_ignored_under(&r.path, &path, false));
+                if ignored || !config.watch.matches_extension(&path) {
                     continue;
                 }
                 pending.insert(path, Instant::now() + debounce);

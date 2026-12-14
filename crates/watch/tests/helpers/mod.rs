@@ -56,8 +56,12 @@ pub async fn spawn_captioning_phototag_server(
     (format!("http://{addr}"), seen)
 }
 
+/// See [`spawn_mock_transcriber`].
+pub const MUSIC: &str = "1\n00:00:00,000 --> 00:00:02,000\nLa la la\n\n";
+
 /// A mock `phototag-server` whose `POST /transcribe` answers with `srt` (`None`: no speech);
-/// counts the requests, and checks each one is a WAV.
+/// counts the requests, and checks each one is a WAV. [`MUSIC`] as `srt`: the server hears music, and
+/// says so when asked to skip it.
 pub async fn spawn_mock_transcriber(
     srt: Option<&str>,
 ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
@@ -70,13 +74,19 @@ pub async fn spawn_mock_transcriber(
         })
         .unwrap_or_default();
     let body = json!({ "srt": srt, "text": text, "language": "english" });
+    let is_music = srt == Some(MUSIC);
     let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let count_in = count.clone();
     let app = Router::new()
         .route(
             "/transcribe",
-            post(move |wav: axum::body::Bytes| {
-                let body = body.clone();
+            post(move |uri: axum::http::Uri, wav: axum::body::Bytes| {
+                let skip = uri.query() == Some("skip_music=true");
+                let body = if is_music && skip {
+                    json!({ "srt": null, "text": "", "music": true })
+                } else {
+                    body.clone()
+                };
                 let count = count_in.clone();
                 async move {
                     assert_eq!(&wav[..4], b"RIFF", "a WAV is sent");

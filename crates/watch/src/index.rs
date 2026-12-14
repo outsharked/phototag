@@ -478,7 +478,7 @@ impl Index {
     }
 
     /// Records transcribed video or audio: `marker` is `subtitles` (a sidecar was written) or
-    /// `no-speech`; `text` is the words, searched like a description.
+    /// `no-speech` or `music`; `text` is the words, searched like a description.
     pub fn mark_transcribed(
         &self,
         id: i64,

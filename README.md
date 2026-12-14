@@ -97,6 +97,11 @@ never written to.
   done, and its words are searchable in the UI.
 - Clips under 3 seconds (phone "motion photos") and files with no sound
   are skipped without a request.
+- An audio file that is music is left alone, so an album doesn't become a
+  folder of lyrics. `phototag-server` decides, with a small sound classifier
+  it carries (YAMNet, on the CPU): at least half of it sounds like music and
+  under 40% like speech. Video is always transcribed, since home videos often
+  have music playing.
 - No speech found: no sidecar; the index records it, so it isn't retried.
 - ffprobe and ffmpeg must be on `PATH`. ffmpeg also makes the thumbnails of
   videos and of audio with cover art.
@@ -142,6 +147,11 @@ listen address (default `0.0.0.0:8081`), how often the roots are rescanned
   image in a SQLite index. Unchanged files (same size and mtime) aren't
   read again. Files that disappear leave the index; a root that is missing
   (say, an unmounted share) is left alone rather than emptied;
+- **leaves alone** what `[watch] ignore` lists, `.gitignore`-style and relative
+  to each root (also on the config page). Tagging writes into the files, so a
+  root that holds more than photos should list backups, source code and the
+  like: `ignore = ["/backups/", "/code/", "Screenshots/"]`. NAS housekeeping
+  folders (`ignore_dirs`) are always skipped;
 - **tags** queued files one at a time, newest first: pending files, then
   failures with attempts left. A file `phototag-server` can't decode (HTTP
   422, e.g. HEIC) is marked *skipped*, not retried;

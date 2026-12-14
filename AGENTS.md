@@ -27,7 +27,9 @@ media_extensions`): ffmpeg extracts a 16 kHz WAV, `phototag-server`'s
 `POST /transcribe` (`crates/server/src/transcribe.rs`) sends it to a
 whisper.cpp server and drops whisper's filler, and the subtitles go into a
 `.srt` sidecar next to the file, never replacing one. Media rows share the
-index and queue with photos; their `marker` is `subtitles` or `no-speech`,
+index and queue with photos; their `marker` is `subtitles`, `no-speech` or
+`music` (audio files only: the server's `music.rs` runs YAMNet, compiled in
+from `crates/server/models/`, before whisper),
 and their words are the searchable description.
 
 `--serve` (`service.rs`, `web/`) keeps a SQLite index (`index.rs`) of
@@ -42,6 +44,9 @@ Keyword edits are read-modify-write on the file under a lock shared with
 the worker, file first, index only after the write succeeds. Removing a
 model keyword writes `phototag:rejected:<kw>` into the file;
 `pipeline::merge_keywords` never re-adds a rejected keyword.
+
+What to skip is decided in one place, `ignore.rs` (`[watch] ignore_dirs` and the
+gitignore-style `ignore`); anything that finds or writes files must ask it.
 
 Keywords are written directly into each image's own metadata, so any
 downstream tool (photo library, file browser, search index) picks them up

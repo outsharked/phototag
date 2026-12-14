@@ -24,6 +24,10 @@ debounce_ms = 2000
 # Directory names skipped everywhere (default: NAS housekeeping such as
 # Synology's @eaDir thumbnails, #recycle, #snapshot).
 # ignore_dirs = ["@eaDir", "#recycle", "#snapshot"]
+# More to leave alone: .gitignore-style patterns, relative to each root. Tagging
+# writes into the files, so list backups, source code and the like here. Also on
+# the config page.
+# ignore = ["/backups/", "/code/", "Screenshots/", "*.png"]
 
 # Used by `phototag-watch --serve` (the long-running service with the web UI).
 [service]

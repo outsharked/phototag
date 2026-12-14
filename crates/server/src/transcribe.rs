@@ -15,7 +15,7 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use axum::{
     body::Bytes,
-    extract::State,
+    extract::{Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -172,6 +172,7 @@ pub fn build(segments: Vec<Segment>, language: Option<String>) -> TranscribeResp
     }
     if kept.is_empty() {
         return TranscribeResponse {
+            music: false,
             srt: None,
             text: String::new(),
             language,
@@ -188,6 +189,7 @@ pub fn build(segments: Vec<Segment>, language: Option<String>) -> TranscribeResp
         ));
     }
     TranscribeResponse {
+        music: false,
         srt: Some(srt),
         text: kept
             .iter()
@@ -210,7 +212,33 @@ fn srt_time(secs: f64) -> String {
     )
 }
 
-pub async fn transcribe_handler(State(state): State<AppState>, body: Bytes) -> Response {
+/// False too when the check itself fails: better some lyrics than a recording left out.
+async fn is_music(wav: Bytes) -> bool {
+    match tokio::task::spawn_blocking(move || crate::music::listen(&wav)).await {
+        Ok(Ok(heard)) => heard.is_music(),
+        Ok(Err(e)) => {
+            tracing::warn!("can't check for music: {e:#}");
+            false
+        }
+        Err(e) => {
+            tracing::error!("the music check failed: {e}");
+            false
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct TranscribeQuery {
+    /// Don't transcribe a recording that is music (see `music.rs`).
+    #[serde(default)]
+    skip_music: bool,
+}
+
+pub async fn transcribe_handler(
+    State(state): State<AppState>,
+    Query(query): Query<TranscribeQuery>,
+    body: Bytes,
+) -> Response {
     let Some(whisper) = &state.whisper else {
         return (
             StatusCode::NOT_IMPLEMENTED,
@@ -220,6 +248,13 @@ pub async fn transcribe_handler(State(state): State<AppState>, body: Bytes) -> R
     };
     if body.len() < 44 || &body[..4] != b"RIFF" {
         return (StatusCode::BAD_REQUEST, "expected a WAV file").into_response();
+    }
+    if query.skip_music && is_music(body.clone()).await {
+        return Json(TranscribeResponse {
+            music: true,
+            ..Default::default()
+        })
+        .into_response();
     }
     match whisper.transcribe(body).await {
         Ok(t) => Json(t).into_response(),

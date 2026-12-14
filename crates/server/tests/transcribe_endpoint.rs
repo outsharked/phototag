@@ -155,3 +155,49 @@ async fn audio_bigger_than_the_photo_limit_is_accepted() {
     assert_eq!(r.status(), 200);
     assert!(seen.lock().unwrap().len() > 30 * 1024 * 1024);
 }
+
+#[tokio::test]
+async fn music_is_skipped_only_when_asked() {
+    let (whisper, seen) = mock_whisper(serde_json::json!({
+        "segments": [{"start": 0.0, "end": 1.0, "text": " Ask not."}],
+    }))
+    .await;
+    let url = phototag_server(Some(whisper)).await;
+    let post = |query: &'static str, wav: Vec<u8>| {
+        let url = format!("{url}/transcribe{query}");
+        async move {
+            let r = reqwest::Client::new().post(url).body(wav).send().await;
+            r.unwrap().json::<TranscribeResponse>().await.unwrap()
+        }
+    };
+
+    let t = post("?skip_music=true", chord(8)).await;
+    assert!(t.music && t.srt.is_none(), "{t:?}");
+    assert!(seen.lock().unwrap().is_empty(), "whisper isn't asked");
+
+    assert!(post("", chord(8)).await.srt.is_some());
+    let speech = include_bytes!("data/jfk.wav").to_vec();
+    let t = post("?skip_music=true", speech).await;
+    assert!(!t.music && t.srt.is_some(), "{t:?}");
+}
+
+/// An organ-like chord that changes every half second.
+fn chord(seconds: u32) -> Vec<u8> {
+    let mut v = wav(seconds * 16000);
+    let chords = [
+        [220.0, 277.2, 329.6],
+        [293.7, 370.0, 440.0],
+        [329.6, 415.3, 493.9],
+    ];
+    for (i, s) in v[44..].as_chunks_mut().0.iter_mut().enumerate() {
+        let t = i as f32 / 16000.0;
+        let fade = (-4.0 * (t % 0.5)).exp();
+        let x: f32 = chords[(t * 2.0) as usize % 3]
+            .iter()
+            .flat_map(|hz| (1..5).map(move |h| (hz * h as f32, 1.0 / h as f32)))
+            .map(|(hz, a)| a * (std::f32::consts::TAU * hz * t).sin())
+            .sum();
+        *s = ((x * fade * 5000.0) as i16).to_le_bytes();
+    }
+    v
+}

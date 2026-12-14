@@ -23,6 +23,11 @@
         <div class="muted">Transcribed into a <code>.srt</code> file next to each one (never replacing one already there). Leave empty to turn transcription off.</div></td>
     </tr>
     <tr>
+      <th>Ignore<div class="muted">{{ src.ignore }}</div></th>
+      <td><textarea name="ignore" rows="6" style="width:100%; font:13px ui-monospace, monospace" placeholder="/backups/">{{ form.ignore }}</textarea>
+        <div class="muted">What to leave alone, one <code>.gitignore</code>-style pattern per line, relative to each root: <code>/backups/</code> is that folder at the top of a root, <code>Screenshots/</code> a folder of that name anywhere, <code>*.png</code> any PNG. Ignored files leave the index; the files themselves are untouched.</div></td>
+    </tr>
+    <tr>
       <th>Scan every<div class="muted">{{ src.scan_interval }}</div></th>
       <td><input type="number" name="scan_interval_hours" value="{{ form.scan_interval_hours }}" step="any" min="0.1" style="width:7rem"> hours</td>
     </tr>

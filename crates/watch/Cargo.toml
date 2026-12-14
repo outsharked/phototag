@@ -1,6 +1,6 @@
 [package]
 name = "phototag-watch"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 
 [[bin]]
@@ -26,6 +26,7 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 walkdir = "2"
+ignore = "0.4"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 askama = "0.16.1"
 axum = "0.8"

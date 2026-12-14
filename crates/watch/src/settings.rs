@@ -24,6 +24,8 @@ pub struct Overrides {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_extensions: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignore: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scan_interval_secs: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_attempts: Option<i64>,
@@ -61,6 +63,9 @@ impl Overrides {
         if let Some(e) = &self.media_extensions {
             s.watch.media_extensions = e.clone();
         }
+        if let Some(i) = &self.ignore {
+            s.watch.ignore = i.clone();
+        }
         if let Some(i) = self.scan_interval_secs {
             s.scan_interval = Duration::from_secs(i);
         }
@@ -85,6 +90,7 @@ impl Overrides {
             roots: differs(&base.roots, &wanted.roots),
             extensions: differs(&base.watch.extensions, &wanted.watch.extensions),
             media_extensions: differs(&base.watch.media_extensions, &wanted.watch.media_extensions),
+            ignore: differs(&base.watch.ignore, &wanted.watch.ignore),
             scan_interval_secs: differs(
                 &base.scan_interval.as_secs(),
                 &wanted.scan_interval.as_secs(),
@@ -106,6 +112,9 @@ pub struct SettingsForm {
     /// Comma- or space-separated; empty turns transcription off.
     #[serde(default)]
     pub media_extensions: String,
+    /// One gitignore-style pattern per line.
+    #[serde(default)]
+    pub ignore: String,
     pub scan_interval_hours: String,
     pub max_attempts: String,
     pub server_url: String,
@@ -125,6 +134,7 @@ impl SettingsForm {
                 .join("\n"),
             extensions: s.watch.extensions.join(", "),
             media_extensions: s.watch.media_extensions.join(", "),
+            ignore: s.watch.ignore.join("\n"),
             scan_interval_hours: format_hours(s.scan_interval.as_secs()),
             max_attempts: s.max_attempts.to_string(),
             server_url: s.server_url.clone(),
@@ -199,6 +209,17 @@ impl SettingsForm {
                 "Extension {both:?} can't be both a photo and media"
             ));
         }
+        s.watch.ignore = self
+            .ignore
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect();
+        if let Err(e) = s.watch.ignore_rules() {
+            errors.extend(e);
+        }
+
         match self.scan_interval_hours.trim().parse::<f64>() {
             Ok(h) if h.is_finite() && (0.1..=24.0 * 30.0).contains(&h) => {
                 s.scan_interval = Duration::from_secs((h * 3600.0).round() as u64);
@@ -334,6 +355,7 @@ mod tests {
             ),
             extensions: "jpg, p!ng".into(),
             media_extensions: "mp4 jpg".into(),
+            ignore: "/code/\n#trash/".into(),
             scan_interval_hours: "0".into(),
             max_attempts: "x".into(),
             server_url: "tagger:8080".into(),
@@ -348,6 +370,7 @@ mod tests {
             "must be absolute",
             "\"p!ng\"",
             "\"jpg\" can't be both",
+            "\"#trash/\"",
             "Scan interval",
             "Attempts",
             "http://",
@@ -366,6 +389,22 @@ mod tests {
         assert_eq!(
             form.validate(&b).unwrap().watch.extensions,
             vec!["jpg", "png", "tif"]
+        );
+    }
+
+    #[test]
+    fn ignore_patterns_are_one_per_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = base(dir.path());
+        let mut form = SettingsForm::from_settings(&b);
+        form.ignore = " /code/\r\n\r\n/to file/_incoming/ \r\n".into();
+        let s = form.validate(&b).unwrap();
+        assert_eq!(s.watch.ignore, ["/code/", "/to file/_incoming/"]);
+        let o = Overrides::diff(&b, &s);
+        assert_eq!(o.apply(&b).watch.ignore, s.watch.ignore);
+        assert_eq!(
+            SettingsForm::from_settings(&s).ignore,
+            "/code/\n/to file/_incoming/"
         );
     }
 

@@ -377,3 +377,53 @@ async fn quiet_hours_start_no_tagging_until_they_are_removed() {
     assert_eq!(svc.status().unwrap().quiet_until, None);
     assert_eq!(svc.work_one().await.unwrap(), WorkResult::Tagged);
 }
+
+#[tokio::test]
+async fn ignore_patterns_keep_files_out_of_the_index_and_unwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    for d in [
+        "pictures/code",
+        "code/app",
+        "to-file/_incoming/x",
+        "to-file/ebay",
+    ] {
+        std::fs::create_dir_all(dir.path().join(d)).unwrap();
+    }
+    let kept = photo(dir.path(), "pictures/code/a.jpg");
+    let late = photo(dir.path(), "to-file/ebay/b.jpg");
+    let logo = photo(dir.path(), "code/app/logo.png");
+    photo(dir.path(), "to-file/_incoming/x/c.jpg");
+    let logo_before = std::fs::read(&logo).unwrap();
+    let late_before = std::fs::read(&late).unwrap();
+
+    let svc = service(
+        dir.path(),
+        spawn_mock_phototag_server(&["dog"]).await,
+        false,
+    );
+    let mut s = svc.settings();
+    s.watch.ignore = vec!["/code/".into(), "/to-file/_incoming/".into()];
+    svc.save_settings(s.clone()).unwrap();
+    assert_eq!(svc.scan_all().await.unwrap().seen, 2);
+
+    // A folder inside an ignored one, scanned by itself (as the change feed does), stays out.
+    svc.scan_subtree("pictures", "code/app").await.unwrap();
+    svc.scan_subtree("pictures", "to-file").await.unwrap();
+    svc.scan_file("pictures", "code/app/logo.png")
+        .await
+        .unwrap();
+    assert_eq!(svc.status().unwrap().counts.pending, 2);
+
+    // Ignored after it was queued: the worker doesn't wait for the scan to drop it.
+    s.watch.ignore.push("/to-file/".into());
+    svc.save_settings(s).unwrap();
+    while svc.work_one().await.unwrap() != WorkResult::Idle {}
+    assert!(exif::read_keywords(&kept)
+        .await
+        .unwrap()
+        .contains(&"dog".to_string()));
+    assert_eq!(std::fs::read(&logo).unwrap(), logo_before);
+    assert_eq!(std::fs::read(&late).unwrap(), late_before);
+    let c = svc.status().unwrap().counts;
+    assert_eq!((c.pending, c.tagged), (0, 1));
+}

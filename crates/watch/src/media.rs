@@ -27,6 +27,8 @@ pub const MAX_SECONDS: f64 = 2.0 * 3600.0;
 pub struct Probe {
     pub seconds: f64,
     pub has_audio: bool,
+    /// Moving pictures: an audio file's cover art doesn't count.
+    pub has_video: bool,
 }
 
 #[derive(Deserialize)]
@@ -42,7 +44,15 @@ struct ProbeStream {
     #[serde(default)]
     codec_type: Option<String>,
     #[serde(default)]
+    disposition: Disposition,
+    #[serde(default)]
     duration: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct Disposition {
+    #[serde(default)]
+    attached_pic: u8,
 }
 
 #[derive(Deserialize)]
@@ -54,7 +64,7 @@ struct ProbeFormat {
 pub async fn probe(path: &Path) -> Result<Probe> {
     let out = Command::new("ffprobe")
         .args(["-v", "error", "-print_format", "json", "-show_entries"])
-        .arg("format=duration:stream=codec_type,duration")
+        .arg("format=duration:stream=codec_type,duration:stream_disposition=attached_pic")
         .arg(path)
         .stdin(Stdio::null())
         .kill_on_drop(true)
@@ -89,7 +99,15 @@ fn parse_probe(json: &[u8]) -> Result<Probe> {
         .streams
         .iter()
         .any(|s| s.codec_type.as_deref() == Some("audio"));
-    Ok(Probe { seconds, has_audio })
+    let has_video = p
+        .streams
+        .iter()
+        .any(|s| s.codec_type.as_deref() == Some("video") && s.disposition.attached_pic == 0);
+    Ok(Probe {
+        seconds,
+        has_audio,
+        has_video,
+    })
 }
 
 /// The (first) sound track as 16 kHz mono 16-bit WAV, at most [`MAX_SECONDS`] long. Written to a file in
@@ -238,7 +256,8 @@ mod tests {
             p,
             Probe {
                 seconds: 9.357489,
-                has_audio: true
+                has_audio: true,
+                has_video: true
             }
         );
         let p = parse_probe(br#"{"streams":[{"codec_type":"video","duration":"1.13"}]}"#).unwrap();
@@ -246,9 +265,17 @@ mod tests {
             p,
             Probe {
                 seconds: 1.13,
-                has_audio: false
+                has_audio: false,
+                has_video: true
             }
         );
+        // A song with cover art.
+        let p = parse_probe(
+            br#"{"streams":[{"codec_type":"audio","disposition":{"attached_pic":0}},
+                 {"codec_type":"video","disposition":{"attached_pic":1}}]}"#,
+        )
+        .unwrap();
+        assert!(p.has_audio && !p.has_video);
     }
 
     #[test]
