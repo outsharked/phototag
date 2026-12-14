@@ -134,3 +134,11 @@ marker is also skipped by default — pass `--reindex-outdated` (with
 `--backfill`) to re-tag those too. Reindexing only ever adds keywords; it
 never removes anything already on the file, including keywords added by
 hand.
+
+## Comparing prompts and image sizes
+
+`eval/compare.py` runs a random sample of your own photos through several
+prompts and image sizes against your model server, then writes one HTML page
+showing the results side by side, unlabelled, so you can pick the best one
+blind. Run `python3 eval/compare.py --help` for the steps. It only reads the
+photos.
