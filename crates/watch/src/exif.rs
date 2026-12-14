@@ -30,7 +30,12 @@ impl Proc {
             .stderr(Stdio::piped());
         // With -stay_open, exiftool keeps polling stdin after EOF, so it would
         // outlive us (a short `--backfill` run would leave a Perl process
-        // behind each time). Have the kernel kill it when our thread exits.
+        // behind each time). Have the kernel kill it when the thread that
+        // spawned it exits. That is the *thread*, not the process, so it must be
+        // spawned from a thread that lives as long as we do: see `spawn_child`.
+        // (Spawned from tokio's blocking pool, it was killed whenever that
+        // thread sat idle for 10 s, sometimes mid-write, leaving a
+        // `_exiftool_tmp` file behind that blocked every later write.)
         #[cfg(target_os = "linux")]
         unsafe {
             use std::os::unix::process::CommandExt;
@@ -41,9 +46,7 @@ impl Proc {
                 Ok(())
             });
         }
-        let mut child = cmd
-            .spawn()
-            .context("starting exiftool (is it installed?)")?;
+        let mut child = spawn_child(cmd).context("starting exiftool (is it installed?)")?;
         Ok(Proc {
             stdin: child.stdin.take().context("exiftool stdin")?,
             stdout: BufReader::new(child.stdout.take().context("exiftool stdout")?),
@@ -73,6 +76,63 @@ impl Proc {
             read_until_marker(&mut self.stdout, &ready)?,
             read_until_marker(&mut self.stderr, &done)?,
         ))
+    }
+}
+
+/// Spawns `cmd` from one thread kept for the life of the process, so a parent-death signal set in
+/// `pre_exec` fires only when the whole process ends.
+fn spawn_child(cmd: Command) -> std::io::Result<Child> {
+    type Request = (Command, std::sync::mpsc::Sender<std::io::Result<Child>>);
+    static SPAWNER: OnceLock<Mutex<std::sync::mpsc::Sender<Request>>> = OnceLock::new();
+    let spawner = SPAWNER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Request>();
+        std::thread::Builder::new()
+            .name("exiftool-spawner".into())
+            .spawn(move || {
+                for (mut cmd, reply) in rx {
+                    let _ = reply.send(cmd.spawn());
+                }
+            })
+            .expect("starting the exiftool spawner thread");
+        Mutex::new(tx)
+    });
+    let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+    spawner
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .send((cmd, reply_tx))
+        .map_err(|_| std::io::Error::other("exiftool spawner thread is gone"))?;
+    reply_rx
+        .recv()
+        .map_err(|_| std::io::Error::other("exiftool spawner thread is gone"))?
+}
+
+/// exiftool writes `<file>_exiftool_tmp` and renames it over the file; if it is killed in between,
+/// the temp file stays and every later write to that file fails ("Temporary file already
+/// exists"). Writes here are serialised, so one older than `STALE_TMP` is left over: remove it.
+const STALE_TMP: std::time::Duration = std::time::Duration::from_secs(120);
+
+fn remove_stale_tmp(path: &Path) {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push("_exiftool_tmp");
+    let tmp = std::path::PathBuf::from(tmp);
+    let Ok(meta) = std::fs::metadata(&tmp) else {
+        return;
+    };
+    let age = meta
+        .modified()
+        .ok()
+        .and_then(|m| m.elapsed().ok())
+        .unwrap_or_default();
+    if age >= STALE_TMP {
+        match std::fs::remove_file(&tmp) {
+            Ok(()) => {
+                tracing::warn!(path = %tmp.display(), "removed a leftover exiftool temp file")
+            }
+            Err(e) => {
+                tracing::warn!(path = %tmp.display(), "can't remove a leftover exiftool temp file: {e}")
+            }
+        }
     }
 }
 
@@ -246,6 +306,7 @@ impl ExifTool {
         }
         args.push(path_arg(path)?);
 
+        remove_stale_tmp(path);
         let (stdout, stderr) = self.run(args).await?;
         if let Some(err) = error_line(&stderr) {
             bail!("exiftool could not write {}: {err}", path.display());
@@ -416,6 +477,40 @@ pub async fn write_keywords(path: &Path, keywords: &[String]) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// The bug this guards against: exiftool died with the tokio blocking thread that started it,
+    /// which tokio retires after 10 idle seconds. Here the spawning thread ends at once.
+    #[test]
+    fn exiftool_outlives_the_thread_that_started_it() {
+        let tool = ExifTool::new();
+        let t = tool.clone();
+        std::thread::spawn(move || t.run_blocking(&["-ver".to_string()]).unwrap())
+            .join()
+            .unwrap();
+        let pid = tool.proc.lock().unwrap().as_ref().unwrap().child.id();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let mut guard = tool.proc.lock().unwrap();
+        let alive = guard.as_mut().unwrap().child.try_wait().unwrap().is_none();
+        assert!(alive, "exiftool (pid {pid}) died with its spawning thread");
+    }
+
+    #[test]
+    fn a_leftover_temp_file_is_removed_before_writing_and_a_fresh_one_kept() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = make_test_jpeg(&dir, "a.jpg");
+        let tmp = dir.path().join("a.jpg_exiftool_tmp");
+        std::fs::write(&tmp, b"partial").unwrap();
+        remove_stale_tmp(&path);
+        assert!(tmp.exists(), "a fresh temp file may be a write in progress");
+        let old = std::time::SystemTime::now() - STALE_TMP - std::time::Duration::from_secs(5);
+        std::fs::File::options()
+            .write(true)
+            .open(&tmp)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        remove_stale_tmp(&path);
+        assert!(!tmp.exists());
+    }
     fn make_test_jpeg(dir: &tempfile::TempDir, name: &str) -> std::path::PathBuf {
         let path = dir.path().join(name);
         let img = image::RgbImage::new(4, 4);
