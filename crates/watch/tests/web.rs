@@ -162,8 +162,21 @@ async fn status_fragment_and_assets_are_served() {
         r.bytes().await.unwrap().starts_with(&[0, 0, 1, 0]),
         "an ICO file"
     );
+    let r = ui
+        .http
+        .get(format!("{}/apple-touch-icon.png", ui.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    assert_eq!(r.headers()["content-type"], "image/png");
+    assert!(
+        r.bytes().await.unwrap().starts_with(b"\x89PNG"),
+        "a PNG file"
+    );
     let (_, page) = ui.get("/").await;
     assert!(page.contains(r#"<link rel="icon" href="/favicon.ico""#));
+    assert!(page.contains(r#"<link rel="apple-touch-icon" href="/apple-touch-icon.png">"#));
 }
 
 #[tokio::test]

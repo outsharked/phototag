@@ -59,6 +59,7 @@ pub fn router(state: WebState) -> Router {
         .route("/assets/htmx.min.js", get(htmx_js))
         .route("/assets/style.css", get(style_css))
         .route("/favicon.ico", get(favicon))
+        .route("/apple-touch-icon.png", get(touch_icon))
         .with_state(state)
 }
 
@@ -808,6 +809,16 @@ async fn favicon() -> impl IntoResponse {
             (header::CACHE_CONTROL, "public, max-age=86400"),
         ],
         include_bytes!("../../assets/favicon.ico").as_slice(),
+    )
+}
+
+async fn touch_icon() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        include_bytes!("../../assets/apple-touch-icon.png").as_slice(),
     )
 }
 

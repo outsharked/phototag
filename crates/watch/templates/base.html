@@ -5,12 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}phototag{% endblock %} · phototag</title>
 <link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="stylesheet" href="/assets/style.css">
 <script src="/assets/htmx.min.js" defer></script>
 </head>
 <body>
 <header>
-  <span class="brand">phototag</span>
+  <span class="brand"><img src="/apple-touch-icon.png" alt="" width="28" height="28">phototag</span>
   <nav>
     <a href="/" {% if nav == "dashboard" %}class="on"{% endif %}>Dashboard</a>
     <a href="/history" {% if nav == "history" %}class="on"{% endif %}>History</a>

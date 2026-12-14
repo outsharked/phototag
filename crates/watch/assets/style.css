@@ -2,7 +2,8 @@
 * { box-sizing: border-box; }
 body { margin:0; font:15px/1.45 system-ui, sans-serif; color:var(--fg); background:var(--bg); }
 header { display:flex; gap:1.5rem; align-items:center; padding:.7rem 1.5rem; background:var(--card); border-bottom:1px solid var(--line); }
-header .brand { font-weight:600; }
+header .brand { font-weight:600; display:inline-flex; align-items:center; gap:.45rem; }
+header .brand img { border-radius:6px; }
 header nav a { color:var(--muted); text-decoration:none; margin-right:1rem; }
 header nav a.on { color:var(--fg); font-weight:600; }
 main { padding:1.5rem; max-width:1200px; margin:0 auto; }
