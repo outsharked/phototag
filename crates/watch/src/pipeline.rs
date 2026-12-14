@@ -60,7 +60,8 @@ pub async fn tag_one_file(
     client: &TaggerClient,
     reindex_outdated: bool,
 ) -> Result<TagOutcome> {
-    let existing = exif::read_keywords(path).await?;
+    let meta = exif::read_meta(path).await?;
+    let existing = meta.keywords;
 
     if let Some(marker_version) = find_phototag_marker(&existing) {
         let needs_reindex = reindex_outdated && marker_version < current_version();
@@ -69,10 +70,20 @@ pub async fn tag_one_file(
         }
     }
 
-    let new_content = client.tag_image(path).await?;
-    let final_keywords = merge_keywords(&existing, &new_content);
-    exif::write_keywords(path, &final_keywords).await?;
-    Ok(TagOutcome::Tagged(new_content))
+    let ctx = phototag_common::TagContext {
+        folder: None,
+        taken: meta.taken,
+    };
+    let tagged = client.tag_image(path, &ctx).await?;
+    let final_keywords = merge_keywords(&existing, &tagged.keywords);
+    // The caption goes in only when the photo has no description of its own.
+    let caption = if meta.description.is_none() {
+        tagged.caption.as_deref()
+    } else {
+        None
+    };
+    exif::write_tags(path, &final_keywords, caption).await?;
+    Ok(TagOutcome::Tagged(tagged.keywords))
 }
 
 /// The running binary's own version, per its `Cargo.toml`.

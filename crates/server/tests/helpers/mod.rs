@@ -48,3 +48,34 @@ pub async fn spawn_failing_gateway() -> String {
     });
     format!("http://{addr}")
 }
+
+/// Like `spawn_mock_gateway`, but also keeps the last request body it received.
+pub async fn spawn_recording_gateway(
+    content: &str,
+) -> (
+    String,
+    std::sync::Arc<std::sync::Mutex<Option<serde_json::Value>>>,
+) {
+    let content = content.to_string();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let seen_in = seen.clone();
+    let app = Router::new().route(
+        "/chat/completions",
+        post(move |Json(body): Json<serde_json::Value>| {
+            let content = content.clone();
+            let seen = seen_in.clone();
+            async move {
+                *seen.lock().unwrap() = Some(body);
+                Json(json!({ "choices": [ { "message": { "content": content } } ] }))
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("local_addr");
+    tokio::spawn(async move {
+        axum::serve(listener, app)
+            .await
+            .expect("serve recording gateway");
+    });
+    (format!("http://{addr}"), seen)
+}

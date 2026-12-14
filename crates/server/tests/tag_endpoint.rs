@@ -56,6 +56,38 @@ async fn tag_endpoint_returns_keywords_on_success() {
 }
 
 #[tokio::test]
+async fn tag_endpoint_passes_the_files_context_and_returns_the_caption() {
+    let (gateway_url, seen) = helpers::spawn_recording_gateway(
+        r#"{"caption": "A dog on a beach.", "keywords": ["dog", "beach"]}"#,
+    )
+    .await;
+    let server_url = spawn_phototag_server(gateway_url).await;
+
+    let response = reqwest::Client::new()
+        .post(format!(
+            "{server_url}/tag?folder=2014%2FLisbon%20trip&taken=2014-07"
+        ))
+        .header("content-type", "image/jpeg")
+        .body(tiny_jpeg())
+        .send()
+        .await
+        .expect("POST /tag");
+
+    assert_eq!(response.status(), 200);
+    let body: TagResponse = response.json().await.expect("parse response");
+    assert_eq!(body.caption.as_deref(), Some("A dog on a beach."));
+    let req = seen.lock().unwrap().clone().expect("a request");
+    let text = req["messages"][0]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        text.contains("Folder: 2014/Lisbon trip. Taken: 2014-07."),
+        "{text}"
+    );
+}
+
+#[tokio::test]
 async fn tag_endpoint_returns_bad_gateway_when_upstream_fails() {
     let gateway_url = spawn_failing_gateway().await;
     let server_url = spawn_phototag_server(gateway_url).await;
@@ -116,5 +148,5 @@ async fn config_endpoint_reports_settings() {
         .expect("parse");
     assert_eq!(info.model, "test-model");
     assert_eq!(info.max_edge, 1280);
-    assert!(info.prompt.starts_with("List 3 to 8 concise keywords"));
+    assert!(info.prompt.starts_with("Look at this photo"));
 }

@@ -2,16 +2,67 @@ use anyhow::{bail, Context, Result};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
+use phototag_common::{TagContext, TagResponse};
+
 use crate::config::ServerConfig;
 
-/// Setting first, then subjects and activities, and searchable words over textures: compared
-/// on 28 library photos against an "objects, scene, and setting" prompt, it stopped trading
-/// the setting for detail ("beach" over "gravel") and named what people were doing.
-pub const DEFAULT_PROMPT: &str = "List 3 to 8 concise keywords for this photo. Start with \
-the setting or location (for example: beach, kitchen, forest, concert, city street), then \
-the main subjects and what they are doing. Prefer words a person would search for over \
-textures, colours or minor details. Respond with ONLY a comma-separated list of lowercase \
-keywords and nothing else — no numbering, no sentences, no explanation.";
+/// A caption first, then the keywords chosen with it in mind. Chosen in a blind comparison on 50
+/// library photos against the previous keyword-list prompt, a strict-vocabulary list, and a JSON
+/// form with fixed setting/event lists (which forced wrong answers such as "concert" for a
+/// conference). `{context}` is replaced with what the file says about the photo (folder, date),
+/// or removed. The reply must be JSON with `caption` and `keywords`; a custom prompt must ask for
+/// the same.
+pub const DEFAULT_PROMPT: &str = r#"Look at this photo from a personal family/travel library.
+{context}
+
+Step 1: write one sentence describing who or what is in the photo, what is happening, and where.
+Step 2: list 3 to 8 keywords someone would type into a search box to find this exact photo later. Use the setting, the event or occasion, the main subjects (people as "baby", "child", "family", "couple", "group", "crowd"; animals by species), and at most two activities. Each keyword is a lowercase, singular noun or noun phrase of at most two words, or a single -ing verb. Use one word per idea and the most common word for it. Never use colours, clothing, lighting, moods, "indoor", "outdoor", "people", or numbers.
+
+Return JSON only: {"caption": "...", "keywords": ["...", "..."]}"#;
+
+/// The reply format the model is held to (structured output).
+fn reply_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "required": ["caption", "keywords"],
+        "properties": {
+            "caption": {"type": "string"},
+            "keywords": {"type": "array", "items": {"type": "string"}, "maxItems": 8}
+        }
+    })
+}
+
+/// The prompt with `{context}` filled in from `ctx`, or that line removed.
+pub fn render_prompt(template: &str, ctx: &TagContext) -> String {
+    let mut facts = Vec::new();
+    if let Some(f) = ctx.folder.as_deref().filter(|f| !f.is_empty()) {
+        facts.push(format!("Folder: {f}."));
+    }
+    if let Some(t) = ctx.taken.as_deref().filter(|t| !t.is_empty()) {
+        facts.push(format!("Taken: {t}."));
+    }
+    let line = if facts.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "{} These are facts from the file; use them only to help with the event or place, \
+             and never tag something you cannot see.",
+            facts.join(" ")
+        )
+    };
+    if line.is_empty() {
+        template.replace("{context}\n", "").replace("{context}", "")
+    } else {
+        template.replace("{context}", &line)
+    }
+}
+
+#[derive(Deserialize)]
+struct Reply {
+    #[serde(default)]
+    caption: Option<String>,
+    keywords: Vec<String>,
+}
 
 #[derive(Clone)]
 pub struct GatewayClient {
@@ -46,11 +97,13 @@ impl GatewayClient {
         }
     }
 
-    pub async fn extract_keywords(
+    /// Asks the model about one image: a caption and cleaned keywords.
+    pub async fn tag(
         &self,
         image_bytes: &[u8],
         content_type: &str,
-    ) -> Result<Vec<String>> {
+        ctx: &TagContext,
+    ) -> Result<TagResponse> {
         let b64 = base64::engine::general_purpose::STANDARD.encode(image_bytes);
         let data_url = format!("data:{content_type};base64,{b64}");
 
@@ -60,13 +113,22 @@ impl GatewayClient {
                 role: "user",
                 content: vec![
                     ContentPart::Text {
-                        text: self.prompt.clone(),
+                        text: render_prompt(&self.prompt, ctx),
                     },
                     ContentPart::ImageUrl {
                         image_url: ImageUrl { url: data_url },
                     },
                 ],
             }],
+            // The same photo should get the same keywords every time.
+            temperature: 0.0,
+            response_format: ResponseFormat {
+                kind: "json_schema",
+                json_schema: JsonSchema {
+                    name: "tags",
+                    schema: reply_schema(),
+                },
+            },
         };
 
         let response = self
@@ -92,17 +154,29 @@ impl GatewayClient {
             .message
             .content;
 
-        let keywords = parse_keywords(&content);
-        // DEFAULT_PROMPT asks for "3 to 8 concise keywords", so a genuine
-        // answer never yields just one. A lone survivor is far more likely
-        // to be a refusal/hedge fragment ("I'm sorry", "Unfortunately")
-        // that happened to be short enough to slip past the plausibility
-        // filter than an actual one-keyword answer, so treat it the same
-        // as zero: a failed parse.
-        if keywords.len() < 2 {
-            bail!("no keywords could be parsed from LLM response: {content:?}");
+        let (raw_keywords, caption) =
+            match serde_json::from_str::<Reply>(&strip_code_fence(content.trim())) {
+                Ok(reply) => (reply.keywords, reply.caption),
+                Err(_) => {
+                    // A gateway that ignores response_format, or a custom prompt asking for a
+                    // plain list: fall back to reading a list. A lone survivor there is far more
+                    // likely a refusal fragment ("I'm sorry") than a one-keyword answer.
+                    let list = parse_keywords(&content);
+                    if list.len() < 2 {
+                        bail!("no keywords could be parsed from LLM response: {content:?}");
+                    }
+                    (list, None)
+                }
+            };
+        let keywords = crate::cleanup::clean_keywords(&raw_keywords);
+        if keywords.is_empty() {
+            bail!("no usable keywords in LLM response: {content:?}");
         }
-        Ok(keywords)
+        Ok(TagResponse {
+            keywords,
+            caption: caption.as_deref().and_then(crate::cleanup::clean_caption),
+            raw: Some(content),
+        })
     }
 }
 
@@ -264,6 +338,21 @@ fn is_plausible_keyword(candidate: &str) -> bool {
 struct ChatRequest<'a> {
     model: &'a str,
     messages: Vec<ChatMessage>,
+    temperature: f32,
+    response_format: ResponseFormat,
+}
+
+#[derive(Serialize)]
+struct ResponseFormat {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    json_schema: JsonSchema,
+}
+
+#[derive(Serialize)]
+struct JsonSchema {
+    name: &'static str,
+    schema: serde_json::Value,
 }
 
 #[derive(Serialize)]
@@ -304,6 +393,22 @@ struct ChoiceMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prompt_gets_the_files_facts_or_loses_the_line() {
+        let ctx = TagContext {
+            folder: Some("2014/Lisbon trip".into()),
+            taken: Some("2014-07".into()),
+        };
+        let p = render_prompt(DEFAULT_PROMPT, &ctx);
+        assert!(p.contains("Folder: 2014/Lisbon trip. Taken: 2014-07. These are facts"));
+        assert!(!p.contains("{context}"));
+        let p = render_prompt(DEFAULT_PROMPT, &TagContext::default());
+        assert!(
+            p.starts_with("Look at this photo from a personal family/travel library.\n\nStep 1")
+        );
+        assert!(!p.contains("Folder"));
+    }
 
     #[test]
     fn parse_keywords_lowercases_and_dedupes_by_case() {
@@ -425,9 +530,8 @@ mod tests {
 
     // The plausibility filter alone can't distinguish a short refusal/hedge
     // opener from a genuinely short keyword — both survive `parse_keywords`
-    // as a single candidate here. It's `GatewayClient::extract_keywords`'s
-    // `keywords.len() < 2` check (tied to DEFAULT_PROMPT's "3 to 8 keywords"
-    // contract) that turns this single leftover fragment into a bailed
+    // as a single candidate here. It's `GatewayClient::tag`'s fallback
+    // `list.len() < 2` check that turns this single leftover fragment into a bailed
     // error rather than a bogus result; see the
     // `errors_on_apology_refusal_response` / `errors_on_unfortunately_refusal_response`
     // integration tests in `tests/llm_client.rs`.

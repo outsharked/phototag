@@ -3,7 +3,27 @@ use serde::{Deserialize, Serialize};
 /// Response body for `phototag-server`'s `POST /tag`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TagResponse {
+    /// Cleaned keywords, ready to write to the file.
     pub keywords: Vec<String>,
+    /// A one-sentence description of the photo, when the model gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
+    /// The model's reply as received, so keywords can be re-derived later
+    /// without asking the model again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw: Option<String>,
+}
+
+/// Facts about the file sent with `POST /tag` as query parameters, used as
+/// context in the prompt (never tagged on their own).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TagContext {
+    /// The folder the photo is in, relative to its library root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// When it was taken: `YYYY-MM` (or `YYYY`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken: Option<String>,
 }
 
 /// Response body for `phototag-server`'s `GET /config`: the settings that
@@ -23,9 +43,18 @@ mod tests {
     fn tag_response_round_trips_through_json() {
         let original = TagResponse {
             keywords: vec!["dog".to_string(), "beach".to_string()],
+            caption: Some("A dog on a beach.".to_string()),
+            raw: None,
         };
         let json = serde_json::to_string(&original).unwrap();
         let parsed: TagResponse = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, original);
+    }
+
+    #[test]
+    fn tag_response_from_an_older_server_has_no_caption() {
+        let parsed: TagResponse = serde_json::from_str(r#"{"keywords":["dog"]}"#).unwrap();
+        assert_eq!(parsed.caption, None);
+        assert_eq!(parsed.raw, None);
     }
 }

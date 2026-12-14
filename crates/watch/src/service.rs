@@ -17,6 +17,7 @@ use crate::exif::ExifTool;
 use crate::index::{now, Counts, Index, ScannedFile};
 use crate::pipeline::{is_phototag_keyword, merge_keywords, parse_rejected, rejected_keyword};
 use crate::settings::Overrides;
+use phototag_common::TagContext;
 
 /// Settings the service runs with. Built from the TOML config; the config
 /// page can change them at runtime.
@@ -320,9 +321,9 @@ impl Service {
             return Ok(());
         }
         summary.new_or_changed += 1;
-        let (keywords, error) = match self.exif.read_keywords(path).await {
-            Ok(k) => (k, None),
-            Err(e) => (Vec::new(), Some(e)),
+        let (meta, error) = match self.exif.read_meta(path).await {
+            Ok(m) => (m, None),
+            Err(e) => (crate::exif::FileMeta::default(), Some(e)),
         };
         let id = self.index.upsert_scanned(
             &ScannedFile {
@@ -330,7 +331,8 @@ impl Service {
                 root,
                 size,
                 mtime,
-                keywords: &keywords,
+                keywords: &meta.keywords,
+                description: meta.description.as_deref(),
             },
             scan_id,
         )?;
@@ -340,6 +342,17 @@ impl Service {
                 .mark_skipped(id, &format!("can't read metadata: {e:#}"))?;
         }
         Ok(())
+    }
+
+    /// The folder `path` is in, relative to the library root holding it (the context the model
+    /// gets). `None` for a file directly in a root, or outside every root.
+    fn folder_of(&self, path: &Path) -> Option<String> {
+        let dir = path.parent()?;
+        self.settings().roots.iter().find_map(|r| {
+            let rel = dir.strip_prefix(&r.path).ok()?;
+            let rel = rel.to_str()?;
+            (!rel.is_empty()).then(|| rel.to_string())
+        })
     }
 
     fn root_config(&self, name: &str) -> Option<(RootConfig, WatchSettings)> {
@@ -472,16 +485,33 @@ impl Service {
     async fn tag_file(&self, id: i64, path: &Path, client: &TaggerClient) -> Result<()> {
         let started = Instant::now();
         let _guard = self.write_lock.lock().await;
-        let existing = self.exif.read_keywords(path).await?;
-        let new_content = client.tag_image(path).await?;
-        let merged = merge_keywords(&existing, &new_content);
-        self.exif.write_keywords(path, &merged).await?;
+        let meta = self.exif.read_meta(path).await?;
+        let ctx = TagContext {
+            folder: self.folder_of(path),
+            taken: meta.taken.clone(),
+        };
+        let tagged = client.tag_image(path, &ctx).await?;
+        let merged = merge_keywords(&meta.keywords, &tagged.keywords);
+        // The caption goes in only when the photo has no description: never over someone's own.
+        let new_description = match (&meta.description, &tagged.caption) {
+            (None, Some(c)) => Some(c.as_str()),
+            _ => None,
+        };
+        self.exif.write_tags(path, &merged, new_description).await?;
         let ms = started.elapsed().as_millis() as i64;
-        self.index.mark_tagged(id, &merged, &new_content, ms)?;
+        let description = meta.description.as_deref().or(new_description);
+        self.index.mark_tagged(
+            id,
+            &merged,
+            &tagged.keywords,
+            ms,
+            description,
+            tagged.raw.as_deref(),
+        )?;
         if let Ok((size, mtime)) = stat(path) {
             self.index.update_stat(id, size, mtime)?;
         }
-        tracing::info!(path = %path.display(), keywords = ?new_content, ms, "tagged");
+        tracing::info!(path = %path.display(), keywords = ?tagged.keywords, caption = tagged.caption.as_deref().unwrap_or(""), ms, "tagged");
         Ok(())
     }
 

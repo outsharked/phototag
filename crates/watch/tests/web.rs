@@ -280,6 +280,18 @@ async fn first_id(ui: &Ui) -> (i64, std::path::PathBuf) {
 }
 
 #[tokio::test]
+async fn photo_page_shows_the_description() {
+    let ui = ui(1).await;
+    let (id, path) = first_id(&ui).await;
+    phototag_watch::exif::write_tags(&path, &["x".to_string()], Some("Picnic by the pond."))
+        .await
+        .unwrap();
+    ui.service.scan_all().await.unwrap();
+    let (_, page) = ui.get(&format!("/photo/{id}")).await;
+    assert!(page.contains("Picnic by the pond."), "{page}");
+}
+
+#[tokio::test]
 async fn photo_page_add_and_remove_round_trip() {
     let ui = ui(1).await;
     ui.service.work_one().await.unwrap();

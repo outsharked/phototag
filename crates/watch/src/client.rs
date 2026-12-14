@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
-use phototag_common::TagResponse;
+use phototag_common::{TagContext, TagResponse};
 
 /// phototag-server refused the image itself (HTTP 422, e.g. a format it
 /// can't decode). Retrying won't help; the file is marked `skipped`.
@@ -31,16 +31,32 @@ impl TaggerClient {
         Self { http, server_url }
     }
 
-    pub async fn tag_image(&self, path: &Path) -> Result<Vec<String>> {
+    /// Sends the image, with what the file says about it as context; returns the cleaned
+    /// keywords, the caption (if any) and the model's raw reply.
+    pub async fn tag_image(&self, path: &Path, ctx: &TagContext) -> Result<TagResponse> {
         let bytes = tokio::fs::read(path)
             .await
             .with_context(|| format!("reading {}", path.display()))?;
         let content_type = content_type_for(path);
-        let url = format!("{}/tag", self.server_url.trim_end_matches('/'));
+        let mut url =
+            reqwest::Url::parse(&format!("{}/tag", self.server_url.trim_end_matches('/')))
+                .with_context(|| format!("bad server URL {}", self.server_url))?;
+        {
+            let mut q = url.query_pairs_mut();
+            if let Some(f) = &ctx.folder {
+                q.append_pair("folder", f);
+            }
+            if let Some(t) = &ctx.taken {
+                q.append_pair("taken", t);
+            }
+        }
+        if url.query() == Some("") {
+            url.set_query(None);
+        }
 
         let response = self
             .http
-            .post(&url)
+            .post(url.clone())
             .header(reqwest::header::CONTENT_TYPE, content_type)
             .body(bytes)
             .send()
@@ -57,11 +73,10 @@ impl TaggerClient {
             bail!("phototag-server returned {status}: {body}");
         }
 
-        let parsed: TagResponse = response
+        response
             .json()
             .await
-            .context("parsing phototag-server response")?;
-        Ok(parsed.keywords)
+            .context("parsing phototag-server response")
     }
 }
 

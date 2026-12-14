@@ -142,12 +142,25 @@ impl ExifTool {
     /// IPTC order first, duplicates dropped (empty if neither is set). Both
     /// are read because PNG has no IPTC, and other tools may set only one.
     pub async fn read_keywords(&self, path: &Path) -> Result<Vec<String>> {
+        Ok(self.read_meta(path).await?.keywords)
+    }
+
+    /// Keywords (see [`ExifTool::read_keywords`]), the description and when the photo was taken,
+    /// in one exiftool call. The description is `XMP-dc:Description`, else
+    /// `IPTC:Caption-Abstract`; `EXIF:ImageDescription` is ignored because cameras fill it with
+    /// junk ("OLYMPUS DIGITAL CAMERA"). `taken` is `YYYY-MM` from `DateTimeOriginal`, else
+    /// `CreateDate`.
+    pub async fn read_meta(&self, path: &Path) -> Result<FileMeta> {
         let args = vec![
             "-charset".into(),
             "iptc=UTF8".into(),
             "-j".into(),
             "-IPTC:Keywords".into(),
             "-XMP-dc:Subject".into(),
+            "-XMP-dc:Description".into(),
+            "-IPTC:Caption-Abstract".into(),
+            "-EXIF:DateTimeOriginal".into(),
+            "-EXIF:CreateDate".into(),
             path_arg(path)?,
         ];
         let (stdout, stderr) = self.run(args).await?;
@@ -161,15 +174,29 @@ impl ExifTool {
             .next()
             .with_context(|| format!("exiftool returned no JSON object for {}", path.display()))?;
 
-        let mut out: Vec<String> = Vec::new();
+        let mut keywords: Vec<String> = Vec::new();
         for key in ["Keywords", "Subject"] {
             for kw in json_list(obj.get(key), key, path)? {
-                if !out.contains(&kw) {
-                    out.push(kw);
+                if !keywords.contains(&kw) {
+                    keywords.push(kw);
                 }
             }
         }
-        Ok(out)
+        let text = |key: &str| {
+            obj.get(key)
+                .and_then(json_value_to_keyword)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+        let description = text("Description").or_else(|| text("Caption-Abstract"));
+        let taken = text("DateTimeOriginal")
+            .and_then(|d| year_month(&d))
+            .or_else(|| text("CreateDate").and_then(|d| year_month(&d)));
+        Ok(FileMeta {
+            keywords,
+            description,
+            taken,
+        })
     }
 
     /// Replaces the file's keyword list with `keywords`, in place (no
@@ -177,6 +204,17 @@ impl ExifTool {
     /// both `IPTC:Keywords` and `XMP-dc:Subject`, except for PNG, which has
     /// no IPTC block and gets XMP only.
     pub async fn write_keywords(&self, path: &Path, keywords: &[String]) -> Result<()> {
+        self.write_tags(path, keywords, None).await
+    }
+
+    /// [`ExifTool::write_keywords`], and also sets the description
+    /// (`XMP-dc:Description`, plus `IPTC:Caption-Abstract` except for PNG) when one is given.
+    pub async fn write_tags(
+        &self,
+        path: &Path,
+        keywords: &[String],
+        description: Option<&str>,
+    ) -> Result<()> {
         if keywords.is_empty() {
             bail!(
                 "refusing to write an empty keyword list to {}",
@@ -199,6 +237,12 @@ impl ExifTool {
                 args.push(format!("-IPTC:Keywords={kw}"));
             }
             args.push(format!("-XMP-dc:Subject={kw}"));
+        }
+        if let Some(d) = description {
+            if !png {
+                args.push(format!("-IPTC:Caption-Abstract={d}"));
+            }
+            args.push(format!("-XMP-dc:Description={d}"));
         }
         args.push(path_arg(path)?);
 
@@ -236,6 +280,31 @@ impl Drop for Proc {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// What phototag reads from a file's metadata.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileMeta {
+    pub keywords: Vec<String>,
+    pub description: Option<String>,
+    /// `YYYY-MM`.
+    pub taken: Option<String>,
+}
+
+/// `2014:07:19 15:59:04` (exiftool's date form) to `2014-07`; `None` for zero or odd dates.
+fn year_month(d: &str) -> Option<String> {
+    let b = d.as_bytes();
+    if b.len() < 7
+        || !b[..4].iter().all(u8::is_ascii_digit)
+        || !b[5..7].iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    let (y, m) = (&d[..4], &d[5..7]);
+    if y == "0000" || m == "00" {
+        return None;
+    }
+    Some(format!("{y}-{m}"))
 }
 
 /// The path as an exiftool argument. `--` can't be used to end options in
@@ -323,6 +392,16 @@ pub async fn read_keywords(path: &Path) -> Result<Vec<String>> {
     shared().read_keywords(path).await
 }
 
+/// [`ExifTool::read_meta`] on the shared process.
+pub async fn read_meta(path: &Path) -> Result<FileMeta> {
+    shared().read_meta(path).await
+}
+
+/// [`ExifTool::write_tags`] on the shared process.
+pub async fn write_tags(path: &Path, keywords: &[String], description: Option<&str>) -> Result<()> {
+    shared().write_tags(path, keywords, description).await
+}
+
 /// True if the file has any keyword at all, regardless of content.
 pub async fn has_keywords(path: &Path) -> Result<bool> {
     Ok(!read_keywords(path).await?.is_empty())
@@ -364,6 +443,65 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    #[tokio::test]
+    async fn reads_and_writes_the_description_and_reads_the_date() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = make_test_jpeg(&dir, "described.jpg");
+        let meta = read_meta(&path).await.unwrap();
+        assert_eq!(meta.description, None);
+        assert_eq!(meta.taken, None);
+
+        let st = tokio::process::Command::new("exiftool")
+            .args([
+                "-q",
+                "-overwrite_original",
+                "-EXIF:DateTimeOriginal=2014:07:19 15:59:04",
+                "-EXIF:ImageDescription=OLYMPUS DIGITAL CAMERA",
+            ])
+            .arg(&path)
+            .status()
+            .await
+            .unwrap();
+        assert!(st.success());
+        write_tags(
+            &path,
+            &["dog".to_string()],
+            Some("A dog on a beach, with a ball."),
+        )
+        .await
+        .unwrap();
+
+        let meta = read_meta(&path).await.unwrap();
+        assert_eq!(meta.keywords, vec!["dog".to_string()]);
+        assert_eq!(
+            meta.description.as_deref(),
+            Some("A dog on a beach, with a ball.")
+        );
+        assert_eq!(meta.taken.as_deref(), Some("2014-07"));
+        assert_eq!(
+            read_tag(&path, "IPTC:Caption-Abstract").await,
+            "A dog on a beach, with a ball."
+        );
+        // A keyword-only write leaves the description alone.
+        write_keywords(&path, &["dog".to_string(), "ball".to_string()])
+            .await
+            .unwrap();
+        assert_eq!(
+            read_meta(&path).await.unwrap().description.as_deref(),
+            Some("A dog on a beach, with a ball.")
+        );
+    }
+
+    #[test]
+    fn year_month_takes_exiftool_dates_and_rejects_zero_ones() {
+        assert_eq!(
+            year_month("2014:07:19 15:59:04").as_deref(),
+            Some("2014-07")
+        );
+        assert_eq!(year_month("0000:00:00 00:00:00"), None);
+        assert_eq!(year_month("2014"), None);
     }
 
     #[tokio::test]

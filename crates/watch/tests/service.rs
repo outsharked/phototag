@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use helpers::{spawn_mock_phototag_server, spawn_mock_phototag_server_status};
+use helpers::{
+    spawn_captioning_phototag_server, spawn_mock_phototag_server, spawn_mock_phototag_server_status,
+};
 use phototag_watch::config::{RootConfig, WatchSettings};
 use phototag_watch::exif::{self, ExifTool};
 use phototag_watch::index::{Index, Source, Status};
@@ -228,4 +230,84 @@ fn per_hour_measures_over_the_span_of_the_tags() {
     assert_eq!(per_hour(451, 0, 3600), Some(450));
     assert_eq!(per_hour(2, 0, 600), None, "too few");
     assert_eq!(per_hour(10, 0, 30), None, "too short");
+}
+
+#[tokio::test]
+async fn tagging_sends_folder_and_date_and_writes_the_caption_only_when_there_is_none() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("2014/Lisbon trip")).unwrap();
+    let a = photo(&dir.path().join("2014/Lisbon trip"), "a.jpg");
+    let b = photo(dir.path(), "b.jpg");
+    let st = std::process::Command::new("exiftool")
+        .args([
+            "-q",
+            "-overwrite_original",
+            "-EXIF:DateTimeOriginal=2014:07:19 15:59:04",
+        ])
+        .arg(&a)
+        .status()
+        .unwrap();
+    assert!(st.success());
+    exif::write_tags(&b, &["mine".to_string()], Some("Grandma's own words."))
+        .await
+        .unwrap();
+
+    let (url, seen) = spawn_captioning_phototag_server(
+        &["tram", "street"],
+        "A yellow tram on a Keller Street hill.",
+    )
+    .await;
+    let svc = service(dir.path(), url, false);
+    svc.scan_all().await.unwrap();
+    while svc.work_one().await.unwrap() == WorkResult::Tagged {}
+
+    let queries = seen.lock().unwrap().clone();
+    assert!(
+        queries.contains(&"folder=2014%2FLisbon+trip&taken=2014-07".to_string()),
+        "{queries:?}"
+    );
+    assert!(
+        queries.contains(&String::new()),
+        "a file directly in the root sends no folder: {queries:?}"
+    );
+
+    // a had no description: it gets the caption. b keeps its own.
+    let meta_a = exif::read_meta(&a).await.unwrap();
+    assert_eq!(
+        meta_a.description.as_deref(),
+        Some("A yellow tram on a Keller Street hill.")
+    );
+    let meta_b = exif::read_meta(&b).await.unwrap();
+    assert_eq!(meta_b.description.as_deref(), Some("Grandma's own words."));
+
+    // Descriptions are searchable: a word only in the caption finds a, one only in b's finds b.
+    let hits = svc.index.search("keller", None, 0, 10).unwrap();
+    assert_eq!(hits.items.len(), 1);
+    assert_eq!(
+        hits.items[0].description.as_deref(),
+        Some("A yellow tram on a Keller Street hill.")
+    );
+    assert_eq!(
+        svc.index
+            .search("grandma's", None, 0, 10)
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_scan_indexes_descriptions_already_in_the_photos() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = photo(dir.path(), "a.jpg");
+    exif::write_tags(&a, &["x".to_string()], Some("Picnic at Walden Pond."))
+        .await
+        .unwrap();
+    let svc = service(dir.path(), spawn_mock_phototag_server(&["dog"]).await, true);
+    svc.scan_all().await.unwrap();
+    assert_eq!(
+        svc.index.search("walden", None, 0, 10).unwrap().items.len(),
+        1
+    );
 }

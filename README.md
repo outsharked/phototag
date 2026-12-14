@@ -3,7 +3,8 @@
 Local-LLM image keyword tagging. Two binaries:
 
 - **`phototag-server`** — stateless HTTP service. `POST /tag` with raw image
-  bytes, get back `{"keywords": [...]}`. Calls a configured
+  bytes (and optionally `?folder=…&taken=YYYY-MM` as context), get back
+  `{"keywords": [...], "caption": "...", "raw": "..."}`. Calls a configured
   OpenAI-compatible vision model; writes nothing to disk itself.
 - **`phototag-watch`** — runs as a service with a web UI (`--serve`),
   watches configured photo library root paths, or (with `--backfill`)
@@ -11,8 +12,9 @@ Local-LLM image keyword tagging. Two binaries:
   current-version `phototag:v...` marker, calls `phototag-server` and
   writes the returned keywords into the file's own
   `IPTC:Keywords`/`XMP-dc:Subject` metadata via `exiftool`, alongside
-  whatever keywords (if any) were already there. See "Version tracking"
-  below.
+  whatever keywords (if any) were already there, and the caption into
+  `XMP-dc:Description`/`IPTC:Caption-Abstract` when the photo has no
+  description yet. See "Version tracking" below.
 
 See `docs/specs/2026-12-13-web-ui-design.md` for the service and UI.
 See `AGENTS.md` for architecture and conventions, and
@@ -68,6 +70,18 @@ PHOTOTAG_GATEWAY_URL=http://your-llm-gateway:8080/v1 \
 PHOTOTAG_GATEWAY_MODEL=your-vision-model \
 cargo run -p phototag-server
 ```
+
+### The prompt
+
+The built-in prompt asks for a one-sentence caption, then 3–8 keywords
+someone would search for, as JSON (sent with a JSON schema and temperature 0,
+so a photo gets the same answer every time). The photo's folder and date go
+in as context. The server then cleans the keywords: singular forms, synonyms
+merged (`live music` → `concert`), filler, colours and counts dropped, plain
+Latin text only. It was chosen in a blind comparison against alternatives on
+a sample of real photos (see "Comparing prompts and image sizes").
+`PHOTOTAG_PROMPT` replaces it; a custom prompt must ask for the same JSON,
+and may use `{context}`.
 
 ## Running `phototag-watch`
 
@@ -134,6 +148,10 @@ marker is also skipped by default — pass `--reindex-outdated` (with
 `--backfill`) to re-tag those too. Reindexing only ever adds keywords; it
 never removes anything already on the file, including keywords added by
 hand.
+
+Descriptions, whether phototag wrote them or not, are searchable in the web
+UI along with the keywords, and shown on each photo's page. The model's raw
+reply is kept in the index too.
 
 ## Comparing prompts and image sizes
 

@@ -602,6 +602,7 @@ struct PhotoPage {
     modified: String,
     took: Option<String>,
     error: Option<String>,
+    description: Option<String>,
     events: Vec<EventView>,
     groups: Vec<ChipGroup>,
     rejected: Vec<String>,
@@ -680,6 +681,7 @@ async fn photo(State(st): State<WebState>, Path(id): Path<i64>) -> WebResult<Res
             .duration_ms
             .map(|ms| format!("{:.1} s", ms as f64 / 1000.0)),
         error: f.last_error.clone(),
+        description: f.description.clone(),
         events: events.iter().map(EventView::from).collect(),
         groups: groups(&f),
         rejected: rejected(&st, &f.path).await,

@@ -18,7 +18,16 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::pipeline::{find_phototag_marker, is_phototag_keyword};
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
+
+/// Version 2: the file's description (searchable) and the model's raw reply. Existing rows get
+/// `size = -1` so the next scan reads every file's metadata again and picks up descriptions
+/// already in the photos.
+const SCHEMA_V2: &str = "
+ALTER TABLE files ADD COLUMN description TEXT;
+ALTER TABLE files ADD COLUMN raw_reply TEXT;
+UPDATE files SET size = -1;
+";
 
 const SCHEMA_V1: &str = "
 CREATE TABLE files (
@@ -134,6 +143,8 @@ pub struct ScannedFile<'a> {
     pub mtime: i64,
     /// Every keyword on the file, phototag bookkeeping included.
     pub keywords: &'a [String],
+    /// The file's description, if it has one.
+    pub description: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -158,6 +169,8 @@ pub struct FileRow {
     pub tagged_at: Option<i64>,
     /// Visible keywords (phototag bookkeeping excluded), in file order.
     pub keywords: Vec<Keyword>,
+    /// The file's description (written by phototag or anyone else).
+    pub description: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -224,6 +237,11 @@ impl Index {
         match version {
             0 => {
                 conn.execute_batch(SCHEMA_V1)?;
+                conn.execute_batch(SCHEMA_V2)?;
+                conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            }
+            1 => {
+                conn.execute_batch(&format!("BEGIN; {SCHEMA_V2} COMMIT;"))?;
                 conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             }
             SCHEMA_VERSION => {}
@@ -276,25 +294,33 @@ impl Index {
                 |r| r.get(0),
             )
             .optional()?;
-        let id =
-            match existing {
-                Some(id) => {
-                    // The file changed on disk: its status follows the marker
-                    // again, and a file without one is retried from scratch.
-                    tx.execute(
+        let id = match existing {
+            Some(id) => {
+                // The file changed on disk: its status follows the marker
+                // again, and a file without one is retried from scratch.
+                tx.execute(
                     "UPDATE files SET root = ?2, size = ?3, mtime = ?4, status = ?5, marker = ?6,
                          attempts = CASE WHEN ?5 = 'pending' THEN 0 ELSE attempts END,
                          last_error = CASE WHEN ?5 = 'pending' THEN NULL ELSE last_error END,
-                         last_seen = ?7
+                         last_seen = ?7, description = ?8
                      WHERE id = ?1",
-                    params![id, f.root, f.size as i64, f.mtime, status.as_str(), marker, scan_id],
+                    params![
+                        id,
+                        f.root,
+                        f.size as i64,
+                        f.mtime,
+                        status.as_str(),
+                        marker,
+                        scan_id,
+                        f.description
+                    ],
                 )?;
-                    id
-                }
-                None => {
-                    tx.execute(
-                        "INSERT INTO files (path, root, size, mtime, status, marker, last_seen)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                id
+            }
+            None => {
+                tx.execute(
+                        "INSERT INTO files (path, root, size, mtime, status, marker, last_seen, description)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                         params![
                             f.path,
                             f.root,
@@ -302,12 +328,13 @@ impl Index {
                             f.mtime,
                             status.as_str(),
                             marker,
-                            scan_id
+                            scan_id,
+                            f.description
                         ],
                     )?;
-                    tx.last_insert_rowid()
-                }
-            };
+                tx.last_insert_rowid()
+            }
+        };
         let new_source = if status == Status::Tagged {
             Source::File
         } else {
@@ -409,12 +436,15 @@ impl Index {
 
     /// Records a successful tag. `keywords` is everything now on the file;
     /// those in `ai` (case-insensitive) that weren't known before are `ai`.
+    /// `description` is the file's description now; `raw_reply` the model's reply.
     pub fn mark_tagged(
         &self,
         id: i64,
         keywords: &[String],
         ai: &[String],
         duration_ms: i64,
+        description: Option<&str>,
+        raw_reply: Option<&str>,
     ) -> Result<()> {
         let marker = find_phototag_marker(keywords).map(|v| format!("phototag:v{v}"));
         let ai: HashSet<String> = ai.iter().map(|k| k.to_lowercase()).collect();
@@ -422,9 +452,10 @@ impl Index {
         let tx = conn.transaction()?;
         let n = tx.execute(
             "UPDATE files SET status = 'tagged', marker = ?2, attempts = attempts + 1,
-                 last_attempt = ?3, last_error = NULL, duration_ms = ?4, tagged_at = ?3, priority = 0
+                 last_attempt = ?3, last_error = NULL, duration_ms = ?4, tagged_at = ?3, priority = 0,
+                 description = ?5, raw_reply = COALESCE(?6, raw_reply)
              WHERE id = ?1",
-            params![id, marker, now(), duration_ms],
+            params![id, marker, now(), duration_ms, description, raw_reply],
         )?;
         if n == 0 {
             bail!("no indexed file with id {id}");
@@ -727,7 +758,7 @@ impl Index {
 
 const FILE_SELECT: &str =
     "SELECT id, path, root, size, mtime, status, marker, attempts, last_error,
-    duration_ms, tagged_at, last_attempt FROM files";
+    duration_ms, tagged_at, last_attempt, description FROM files";
 
 fn file_row(r: &rusqlite::Row) -> rusqlite::Result<FileRow> {
     let status: String = r.get(5)?;
@@ -745,6 +776,7 @@ fn file_row(r: &rusqlite::Row) -> rusqlite::Result<FileRow> {
         tagged_at: r.get(10)?,
         last_attempt: r.get(11)?,
         keywords: Vec::new(),
+        description: r.get(12)?,
     })
 }
 
@@ -792,10 +824,25 @@ fn replace_keywords(
         )?;
         visible.push(kw.as_str());
     }
+    // The description is searchable too, in the same column: it often names what the keywords
+    // don't (a business on a sign, a band on a banner).
+    let description: Option<String> = conn
+        .query_row(
+            "SELECT description FROM files WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let mut text = visible.join(" , ");
+    if let Some(d) = description {
+        text.push_str(" , ");
+        text.push_str(&d);
+    }
     conn.execute("DELETE FROM file_fts WHERE rowid = ?1", params![id])?;
     conn.execute(
         "INSERT INTO file_fts (rowid, keywords) VALUES (?1, ?2)",
-        params![id, visible.join(" , ")],
+        params![id, text],
     )?;
     Ok(())
 }
@@ -874,6 +921,40 @@ pub fn keyword_query(keyword: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn upgrades_a_version_1_index_and_rereads_its_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA_V1).unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+            conn.execute(
+                "INSERT INTO files (path, root, size, mtime, status) VALUES ('/p/a.jpg', 'pictures', 100, 5, 'tagged')",
+                [],
+            )
+            .unwrap();
+        }
+        let ix = Index::open(&path).unwrap();
+        let v: i64 = ix
+            .conn()
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
+        // The next scan must not skip it: size no longer matches anything on disk.
+        assert!(!ix.touch_if_unchanged("/p/a.jpg", 100, 5, 1).unwrap());
+        let row = ix
+            .search("", None, 0, 10)
+            .unwrap()
+            .items
+            .into_iter()
+            .next()
+            .unwrap();
+        assert_eq!(row.description, None);
+        drop(ix);
+        Index::open(&path).unwrap(); // opening again is a no-op
+    }
+
     fn kws(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
     }
@@ -887,6 +968,7 @@ mod tests {
                     size: 100,
                     mtime,
                     keywords,
+                    description: None,
                 },
                 scan_id,
             )
@@ -948,6 +1030,8 @@ mod tests {
             &kws(&["Holiday", "beach", "dog", "phototag:v0.1.0"]),
             &kws(&["beach", "dog"]),
             7000,
+            None,
+            None,
         )
         .unwrap();
         let row = ix.file(id).unwrap().unwrap();
@@ -980,7 +1064,8 @@ mod tests {
         let on_disk = kws(&["Holiday", "beach", "phototag:v0.1.0"]);
         let ix1 = Index::open_in_memory().unwrap();
         let id = scan(&ix1, "/p/a.jpg", 1, &kws(&["Holiday"]), 1);
-        ix1.mark_tagged(id, &on_disk, &kws(&["beach"]), 1).unwrap();
+        ix1.mark_tagged(id, &on_disk, &kws(&["beach"]), 1, None, None)
+            .unwrap();
 
         let ix2 = Index::open_in_memory().unwrap();
         let id2 = scan(&ix2, "/p/a.jpg", 1, &on_disk, 1);
@@ -1148,8 +1233,15 @@ mod tests {
         let c = scan(&ix, "/p/c.jpg", 1, &[], 1);
         ix.mark_failed(a, "timeout", 1).unwrap();
         ix.mark_skipped(b, "can't decode HEIC").unwrap();
-        ix.mark_tagged(c, &kws(&["x", "phototag:v0.1.0"]), &kws(&["x"]), 1)
-            .unwrap();
+        ix.mark_tagged(
+            c,
+            &kws(&["x", "phototag:v0.1.0"]),
+            &kws(&["x"]),
+            1,
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(ix.failures(0, 10).unwrap().total, 2);
         let tagged = ix.recent_tagged(0, 10).unwrap();
         assert_eq!(tagged.total, 1);
