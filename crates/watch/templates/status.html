@@ -17,6 +17,7 @@
       <button class="primary" hx-post="/resume" hx-target="#status">Resume</button>
     {% else %}
       {% if let Some(c) = s.current %}
+        <a class="current-thumb" href="/photo/{{ c.id }}"><img src="/thumb/{{ c.id }}" alt=""></a>
         <span>Tagging <a class="path" href="/photo/{{ c.id }}">{{ c.path }}</a> <span class="muted">({{ c.elapsed }})</span></span>
       {% else %}
         <span class="muted">Idle: nothing to do.</span>

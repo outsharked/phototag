@@ -28,6 +28,7 @@ code, .path { font:13px ui-monospace, monospace; word-break:break-all; }
 .chip.user { background:#e8f5ec; color:#1f6b3e; }
 .chip.existing, .chip.file { background:#f1f1f3; color:#4a4a50; }
 .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(200px,1fr)); gap:.8rem; }
+.current-thumb img { width:200px; height:150px; object-fit:cover; display:block; border-radius:6px; background:#eee; }
 .tile { background:var(--card); border:1px solid var(--line); border-radius:8px; overflow:hidden; }
 .tile img { width:100%; height:170px; object-fit:cover; display:block; background:#eee; }
 .tile .body { padding:.45rem .6rem; }

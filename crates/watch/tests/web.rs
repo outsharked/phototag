@@ -28,6 +28,10 @@ pub fn photo(dir: &Path, name: &str) {
 /// A service over a temp dir with `n` photos, scanned, worker not running,
 /// and its UI on a random port.
 pub async fn ui(n: usize) -> Ui {
+    ui_with_server(n, spawn_mock_phototag_server(&["beach", "dog"]).await).await
+}
+
+pub async fn ui_with_server(n: usize, server_url: String) -> Ui {
     let dir = tempfile::tempdir().unwrap();
     for i in 0..n {
         photo(dir.path(), &format!("p{i}.jpg"));
@@ -40,7 +44,7 @@ pub async fn ui(n: usize) -> Ui {
         watch: WatchSettings::default(),
         scan_interval: Duration::from_secs(3600),
         max_attempts: 3,
-        server_url: spawn_mock_phototag_server(&["beach", "dog"]).await,
+        server_url,
     };
     let service = Service::new(
         Arc::new(Index::open_in_memory().unwrap()),
@@ -146,6 +150,53 @@ async fn status_fragment_and_assets_are_served() {
     assert_eq!(status, 200);
     assert!(js.starts_with("var htmx"));
     assert_eq!(ui.get("/assets/style.css").await.0, 200);
+    let r = ui
+        .http
+        .get(format!("{}/favicon.ico", ui.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    assert_eq!(r.headers()["content-type"], "image/x-icon");
+    assert!(
+        r.bytes().await.unwrap().starts_with(&[0, 0, 1, 0]),
+        "an ICO file"
+    );
+    let (_, page) = ui.get("/").await;
+    assert!(page.contains(r#"<link rel="icon" href="/favicon.ico""#));
+}
+
+#[tokio::test]
+async fn status_shows_a_thumbnail_of_the_photo_being_tagged() {
+    // A tagger that accepts the request and never answers, so the file stays "current".
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        loop {
+            let (sock, _) = listener.accept().await.unwrap();
+            held.push(sock);
+        }
+    });
+    let ui = ui_with_server(1, url).await;
+    let svc = ui.service.clone();
+    let worker = tokio::spawn(async move { svc.work_one().await });
+
+    let mut body = String::new();
+    for _ in 0..50 {
+        body = ui.get("/fragments/status").await.1;
+        if body.contains("Tagging") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(body.contains("Tagging"), "{body}");
+    let id = ui.service.status().unwrap().current.unwrap().id;
+    assert!(
+        body.contains(&format!(r#"<img src="/thumb/{id}""#)),
+        "{body}"
+    );
+    worker.abort();
 }
 
 #[tokio::test]

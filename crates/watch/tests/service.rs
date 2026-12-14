@@ -71,6 +71,8 @@ async fn scan_then_tag_writes_file_and_index() {
     let sources: Vec<_> = row.keywords.iter().map(|k| k.source).collect();
     assert_eq!(sources, vec![Source::Existing, Source::Ai, Source::Ai]);
     assert_eq!(svc.status().unwrap().tagged_last_hour, 2);
+    // Two tags a moment ago are too few to give a rate.
+    assert_eq!(svc.status().unwrap().tagged_per_hour, None);
 
     // phototag's own writes don't count as changes on the next scan.
     let again = svc.scan_all().await.unwrap();
@@ -215,4 +217,15 @@ async fn nas_thumbnail_dirs_are_not_scanned() {
     );
     let summary = svc.scan_all().await.unwrap();
     assert_eq!(summary.seen, 1);
+}
+
+#[test]
+fn per_hour_measures_over_the_span_of_the_tags() {
+    use phototag_watch::service::per_hour;
+    // 18 tags over the 6 minutes since the first: 170 an hour, not 18.
+    assert_eq!(per_hour(18, 1000, 1000 + 360), Some(170));
+    // A full hour at 8 s each.
+    assert_eq!(per_hour(451, 0, 3600), Some(450));
+    assert_eq!(per_hour(2, 0, 600), None, "too few");
+    assert_eq!(per_hour(10, 0, 30), None, "too short");
 }

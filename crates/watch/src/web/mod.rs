@@ -58,6 +58,7 @@ pub fn router(state: WebState) -> Router {
         .route("/preview/{id}", get(preview))
         .route("/assets/htmx.min.js", get(htmx_js))
         .route("/assets/style.css", get(style_css))
+        .route("/favicon.ico", get(favicon))
         .with_state(state)
 }
 
@@ -111,7 +112,7 @@ pub struct StatusView {
     pub skipped: i64,
     pub total: i64,
     pub percent: i64,
-    pub rate: i64,
+    pub rate: String,
     pub eta: String,
     pub paused: bool,
     pub current: Option<CurrentView>,
@@ -154,10 +155,11 @@ fn status_view(service: &Service) -> WebResult<StatusView> {
     let remaining = c.pending + c.failed;
     let eta = if remaining == 0 {
         "—".to_string()
-    } else if st.tagged_last_hour == 0 {
-        "?".to_string()
     } else {
-        duration(remaining * 3600 / st.tagged_last_hour)
+        match st.tagged_per_hour {
+            Some(r) if r > 0 => duration(remaining * 3600 / r),
+            _ => "?".to_string(),
+        }
     };
     let t = now();
     Ok(StatusView {
@@ -167,7 +169,9 @@ fn status_view(service: &Service) -> WebResult<StatusView> {
         skipped: c.skipped,
         total: c.total(),
         percent,
-        rate: st.tagged_last_hour,
+        rate: st
+            .tagged_per_hour
+            .map_or_else(|| "—".to_string(), |r| r.to_string()),
         eta,
         paused: st.paused,
         current: st.current.map(|cur| CurrentView {
@@ -792,6 +796,16 @@ async fn htmx_js() -> impl IntoResponse {
             (header::CACHE_CONTROL, "public, max-age=86400"),
         ],
         include_bytes!("../../assets/htmx.min.js").as_slice(),
+    )
+}
+
+async fn favicon() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "image/x-icon"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        include_bytes!("../../assets/favicon.ico").as_slice(),
     )
 }
 

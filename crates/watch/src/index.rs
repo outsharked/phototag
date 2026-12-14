@@ -538,6 +538,15 @@ impl Index {
         )?)
     }
 
+    /// How many `kind` events since `since`, and when the first of them was.
+    pub fn events_window(&self, kind: &str, since: i64) -> Result<(i64, Option<i64>)> {
+        Ok(self.conn().query_row(
+            "SELECT COUNT(*), MIN(at) FROM events WHERE kind = ?1 AND at >= ?2",
+            params![kind, since],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    }
+
     pub fn file(&self, id: i64) -> Result<Option<FileRow>> {
         let conn = self.conn();
         let row = conn

@@ -51,10 +51,22 @@ pub struct Status {
     pub paused: bool,
     pub current: Option<CurrentFile>,
     pub tagged_last_hour: i64,
+    /// Tagging rate over the last hour's tags, per hour; `None` until there are enough to tell.
+    pub tagged_per_hour: Option<i64>,
     pub scan: ScanState,
     pub last_worker_error: Option<String>,
     /// Set when a change feed is configured.
     pub feed: Option<crate::feed::FeedStatus>,
+}
+
+/// The rate of `count` events, the first at `first`, up to `now`, per hour: measured over the time they
+/// actually span, so the first hour after a start isn't undercounted. `None` with too few to tell.
+pub fn per_hour(count: i64, first: i64, now: i64) -> Option<i64> {
+    let span = now - first;
+    if count < 3 || span < 60 {
+        return None;
+    }
+    Some((count - 1) * 3600 / span)
 }
 
 #[derive(Debug, Default)]
@@ -167,13 +179,16 @@ impl Service {
 
     pub fn status(&self) -> Result<Status> {
         let counts = self.index.counts()?;
-        let tagged_last_hour = self.index.events_since("tagged", now() - 3600)?;
+        let t = now();
+        let (tagged_last_hour, first) = self.index.events_window("tagged", t - 3600)?;
+        let tagged_per_hour = first.and_then(|f| per_hour(tagged_last_hour, f, t));
         let st = self.state();
         Ok(Status {
             counts,
             paused: st.paused,
             current: st.current.clone(),
             tagged_last_hour,
+            tagged_per_hour,
             scan: st.scan.clone(),
             last_worker_error: st.last_error.clone(),
             feed: self.feed.lock().unwrap().clone(),
