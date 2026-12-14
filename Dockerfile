@@ -8,8 +8,8 @@ COPY crates ./crates
 RUN cargo build --release -p phototag-server -p phototag-watch
 
 FROM debian:bookworm-slim AS watch
-# exiftool reads and writes keywords in the photos.
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libimage-exiftool-perl \
+# exiftool reads and writes keywords in the photos; ffmpeg reads video and audio.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libimage-exiftool-perl ffmpeg \
     && rm -rf /var/lib/apt/lists/* \
     && useradd -r -u 1000 phototag \
     && mkdir /data && chown phototag /data

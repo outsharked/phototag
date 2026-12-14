@@ -22,6 +22,14 @@ Local-LLM image keyword tagging. Two Rust binaries in one Cargo workspace:
   than the running binary's version, purely additively (existing keywords,
   including ones added by hand, are never removed).
 
+`--serve` also transcribes video and audio (`media.rs`, `[watch]
+media_extensions`): ffmpeg extracts a 16 kHz WAV, `phototag-server`'s
+`POST /transcribe` (`crates/server/src/transcribe.rs`) sends it to a
+whisper.cpp server and drops whisper's filler, and the subtitles go into a
+`.srt` sidecar next to the file, never replacing one. Media rows share the
+index and queue with photos; their `marker` is `subtitles` or `no-speech`,
+and their words are the searchable description.
+
 `--serve` (`service.rs`, `web/`) keeps a SQLite index (`index.rs`) of
 every image: status, keywords with their source (existing / ai / user /
 file), an event log, and UI settings overrides (`settings.rs`). The index

@@ -22,6 +22,8 @@ pub struct Overrides {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extensions: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_extensions: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scan_interval_secs: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_attempts: Option<i64>,
@@ -56,6 +58,9 @@ impl Overrides {
         if let Some(e) = &self.extensions {
             s.watch.extensions = e.clone();
         }
+        if let Some(e) = &self.media_extensions {
+            s.watch.media_extensions = e.clone();
+        }
         if let Some(i) = self.scan_interval_secs {
             s.scan_interval = Duration::from_secs(i);
         }
@@ -79,6 +84,7 @@ impl Overrides {
         Overrides {
             roots: differs(&base.roots, &wanted.roots),
             extensions: differs(&base.watch.extensions, &wanted.watch.extensions),
+            media_extensions: differs(&base.watch.media_extensions, &wanted.watch.media_extensions),
             scan_interval_secs: differs(
                 &base.scan_interval.as_secs(),
                 &wanted.scan_interval.as_secs(),
@@ -97,6 +103,9 @@ pub struct SettingsForm {
     pub roots: String,
     /// Comma- or space-separated.
     pub extensions: String,
+    /// Comma- or space-separated; empty turns transcription off.
+    #[serde(default)]
+    pub media_extensions: String,
     pub scan_interval_hours: String,
     pub max_attempts: String,
     pub server_url: String,
@@ -115,6 +124,7 @@ impl SettingsForm {
                 .collect::<Vec<_>>()
                 .join("\n"),
             extensions: s.watch.extensions.join(", "),
+            media_extensions: s.watch.media_extensions.join(", "),
             scan_interval_hours: format_hours(s.scan_interval.as_secs()),
             max_attempts: s.max_attempts.to_string(),
             server_url: s.server_url.clone(),
@@ -174,28 +184,21 @@ impl SettingsForm {
         }
         s.roots = roots;
 
-        let exts: Vec<String> = self
-            .extensions
-            .split(|c: char| c == ',' || c.is_whitespace())
-            .map(|e| e.trim().trim_start_matches('.').to_lowercase())
-            .filter(|e| !e.is_empty())
-            .collect();
-        if exts.is_empty() {
+        s.watch.extensions = parse_extensions(&self.extensions, &mut errors);
+        if s.watch.extensions.is_empty() {
             errors.push("At least one extension is needed".into());
-        } else if let Some(bad) = exts
+        }
+        s.watch.media_extensions = parse_extensions(&self.media_extensions, &mut errors);
+        if let Some(both) = s
+            .watch
+            .media_extensions
             .iter()
-            .find(|e| !e.chars().all(|c| c.is_ascii_alphanumeric()))
+            .find(|v| s.watch.extensions.contains(v))
         {
-            errors.push(format!("Extension {bad:?} isn't valid"));
+            errors.push(format!(
+                "Extension {both:?} can't be both a photo and media"
+            ));
         }
-        let mut deduped = Vec::new();
-        for e in exts {
-            if !deduped.contains(&e) {
-                deduped.push(e);
-            }
-        }
-        s.watch.extensions = deduped;
-
         match self.scan_interval_hours.trim().parse::<f64>() {
             Ok(h) if h.is_finite() && (0.1..=24.0 * 30.0).contains(&h) => {
                 s.scan_interval = Duration::from_secs((h * 3600.0).round() as u64);
@@ -228,6 +231,23 @@ impl SettingsForm {
             Err(errors)
         }
     }
+}
+
+/// Lowercase, without dots, deduplicated; an invalid one is reported.
+fn parse_extensions(list: &str, errors: &mut Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for e in list
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .map(|e| e.trim().trim_start_matches('.').to_lowercase())
+        .filter(|e| !e.is_empty())
+    {
+        if !e.chars().all(|c| c.is_ascii_alphanumeric()) {
+            errors.push(format!("Extension {e:?} isn't valid"));
+        } else if !out.contains(&e) {
+            out.push(e);
+        }
+    }
+    out
 }
 
 fn format_hours(secs: u64) -> String {
@@ -313,6 +333,7 @@ mod tests {
                 dir.path().display()
             ),
             extensions: "jpg, p!ng".into(),
+            media_extensions: "mp4 jpg".into(),
             scan_interval_hours: "0".into(),
             max_attempts: "x".into(),
             server_url: "tagger:8080".into(),
@@ -326,6 +347,7 @@ mod tests {
             "used twice",
             "must be absolute",
             "\"p!ng\"",
+            "\"jpg\" can't be both",
             "Scan interval",
             "Attempts",
             "http://",
@@ -345,5 +367,27 @@ mod tests {
             form.validate(&b).unwrap().watch.extensions,
             vec!["jpg", "png", "tif"]
         );
+    }
+
+    #[test]
+    fn media_extensions_can_be_changed_or_emptied() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = base(dir.path());
+        assert!(b.watch.media_extensions.contains(&"mp4".to_string()));
+        let mut form = SettingsForm::from_settings(&b);
+        form.media_extensions = ".MOV, mp4".into();
+        let s = form.validate(&b).unwrap();
+        assert_eq!(s.watch.media_extensions, vec!["mov", "mp4"]);
+        let o = Overrides::diff(&b, &s);
+        assert_eq!(o.media_extensions, Some(vec!["mov".into(), "mp4".into()]));
+        assert_eq!(o.apply(&b).watch.media_extensions, vec!["mov", "mp4"]);
+
+        // Empty turns transcription off.
+        form.media_extensions = "  ".into();
+        let off = form.validate(&b).unwrap();
+        assert!(off.watch.media_extensions.is_empty());
+        assert!(!off
+            .watch
+            .matches_extension(std::path::Path::new("clip.mp4")));
     }
 }

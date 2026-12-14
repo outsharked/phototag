@@ -22,6 +22,8 @@ async fn spawn_phototag_server(gateway_url: String) -> String {
         gateway_timeout_secs: 5,
         max_edge: 1280,
         prompt: None,
+        whisper_url: None,
+        whisper_timeout_secs: 5,
     };
     let state = create_app_state(config).await.expect("create_app_state");
     let app = build_router(state);

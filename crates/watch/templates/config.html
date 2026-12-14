@@ -18,6 +18,11 @@
       <td><input type="text" name="extensions" value="{{ form.extensions }}" style="width:100%"></td>
     </tr>
     <tr>
+      <th>Video and audio<div class="muted">{{ src.media_extensions }}</div></th>
+      <td><input type="text" name="media_extensions" value="{{ form.media_extensions }}" style="width:100%">
+        <div class="muted">Transcribed into a <code>.srt</code> file next to each one (never replacing one already there). Leave empty to turn transcription off.</div></td>
+    </tr>
+    <tr>
       <th>Scan every<div class="muted">{{ src.scan_interval }}</div></th>
       <td><input type="number" name="scan_interval_hours" value="{{ form.scan_interval_hours }}" step="any" min="0.1" style="width:7rem"> hours</td>
     </tr>

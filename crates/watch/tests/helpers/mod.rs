@@ -56,6 +56,42 @@ pub async fn spawn_captioning_phototag_server(
     (format!("http://{addr}"), seen)
 }
 
+/// A mock `phototag-server` whose `POST /transcribe` answers with `srt` (`None`: no speech);
+/// counts the requests, and checks each one is a WAV.
+pub async fn spawn_mock_transcriber(
+    srt: Option<&str>,
+) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    let text = srt
+        .map(|s| {
+            s.lines()
+                .filter(|l| !l.is_empty() && !l.contains("-->") && l.parse::<u32>().is_err())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default();
+    let body = json!({ "srt": srt, "text": text, "language": "english" });
+    let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count_in = count.clone();
+    let app = Router::new()
+        .route(
+            "/transcribe",
+            post(move |wav: axum::body::Bytes| {
+                let body = body.clone();
+                let count = count_in.clone();
+                async move {
+                    assert_eq!(&wav[..4], b"RIFF", "a WAV is sent");
+                    count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Json(body)
+                }
+            }),
+        )
+        .layer(axum::extract::DefaultBodyLimit::disable());
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("local_addr");
+    tokio::spawn(async move { axum::serve(listener, app).await.expect("serve mock") });
+    (format!("http://{addr}"), count)
+}
+
 /// Starts a mock `phototag-server` whose `POST /tag` always answers with
 /// `status` and `body` (for failure and 422 cases).
 pub async fn spawn_mock_phototag_server_status(status: u16, body: &str) -> String {
@@ -107,6 +143,8 @@ pub async fn spawn_phototag_server(gateway_url: String) -> String {
         gateway_timeout_secs: 5,
         max_edge: 1280,
         prompt: None,
+        whisper_url: None,
+        whisper_timeout_secs: 5,
     };
     let state = create_app_state(config).await.expect("create_app_state");
     let app = build_router(state);

@@ -13,6 +13,8 @@ fn test_config(gateway_url: String) -> ServerConfig {
         gateway_timeout_secs: 5,
         max_edge: 1280,
         prompt: None,
+        whisper_url: None,
+        whisper_timeout_secs: 5,
     }
 }
 

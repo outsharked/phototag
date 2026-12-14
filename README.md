@@ -14,8 +14,9 @@ Local-LLM image keyword tagging. Two binaries:
   `IPTC:Keywords`/`XMP-dc:Subject` metadata via `exiftool`, alongside
   whatever keywords (if any) were already there, and the caption into
   `XMP-dc:Description`/`IPTC:Caption-Abstract` when the photo has no
-  description yet. See "Version tracking" below.
-
+  description yet. See "Version tracking" below. With `--serve` it also
+  transcribes video and audio into `.srt` subtitles next to each file
+  (see "Video and audio").
 See `docs/specs/2026-12-13-web-ui-design.md` for the service and UI.
 See `AGENTS.md` for architecture and conventions, and
 `docs/specs/2026-07-21-phototag-design.md` and
@@ -58,7 +59,8 @@ docker cp "$id":/build/target/release/phototag-watch .
 docker rm "$id"
 ```
 
-Then install `exiftool` (Debian: `libimage-exiftool-perl`) and run
+Then install `exiftool` (Debian: `libimage-exiftool-perl`) and, for video and
+audio, `ffmpeg`, and run
 `phototag-server` with its environment variables and
 `phototag-watch --serve --config …` as a user that can write the photos.
 Keep `phototag-server` on `127.0.0.1` if nothing else needs it.
@@ -83,8 +85,40 @@ a sample of real photos (see "Comparing prompts and image sizes").
 `PHOTOTAG_PROMPT` replaces it; a custom prompt must ask for the same JSON,
 and may use `{context}`.
 
-## Running `phototag-watch`
+## Video and audio
 
+`phototag-watch --serve` transcribes the speech in video and audio files
+(`[watch] media_extensions`; empty turns this off) into a SubRip sidecar next
+to each one: `party.mp4` → `party.srt`, `memo.m4a` → `memo.srt`. Players load
+it as subtitles, and search tools index it as text. The recording itself is
+never written to.
+
+- An existing `.srt` (or `.vtt`) is never replaced: such a file counts as
+  done, and its words are searchable in the UI.
+- Clips under 3 seconds (phone "motion photos") and files with no sound
+  are skipped without a request.
+- No speech found: no sidecar; the index records it, so it isn't retried.
+- ffprobe and ffmpeg must be on `PATH`. ffmpeg also makes the thumbnails of
+  videos and of audio with cover art.
+
+`phototag-server` does the transcription with a
+[whisper.cpp](https://github.com/ggml-org/whisper.cpp) server
+(`POST /transcribe` with a 16 kHz mono WAV; `phototag-watch` extracts it):
+
+```bash
+PHOTOTAG_WHISPER_URL=http://your-whisper-server:8080   # /inference is appended
+PHOTOTAG_WHISPER_TIMEOUT_SECS=600                      # default
+```
+
+Unset, `/transcribe` answers 501 and media files fail. Start whisper.cpp with
+voice-activity detection (`--vad --vad-model ggml-silero-v5.1.2.bin`);
+without it, silence and music come back as invented text ("Thank you."). Even
+with it, whisper fills unclear sound with stock phrases, so segments that are
+only such a phrase ("Thank you.", "Thanks for watching!", `[Music]`) are
+dropped; a transcript left empty counts as no speech. Language is detected
+per file.
+
+## Running `phototag-watch`
 Copy `phototag-watch.example.toml`, fill in real paths and your
 `phototag-server` URL, then:
 

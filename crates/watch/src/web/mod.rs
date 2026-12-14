@@ -481,6 +481,7 @@ async fn search(
 pub struct Sources {
     pub roots: &'static str,
     pub extensions: &'static str,
+    pub media_extensions: &'static str,
     pub scan_interval: &'static str,
     pub max_attempts: &'static str,
     pub server_url: &'static str,
@@ -536,6 +537,7 @@ async fn config_view(
         src: Sources {
             roots: src(o.roots.is_some()),
             extensions: src(o.extensions.is_some()),
+            media_extensions: src(o.media_extensions.is_some()),
             scan_interval: src(o.scan_interval_secs.is_some()),
             max_attempts: src(o.max_attempts.is_some()),
             server_url: src(o.server_url.is_some()),

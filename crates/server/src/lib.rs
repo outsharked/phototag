@@ -3,7 +3,7 @@ pub mod config;
 pub mod llm_client;
 pub mod resize;
 pub mod tag;
-
+pub mod transcribe;
 use anyhow::Result;
 use axum::{
     extract::{DefaultBodyLimit, State},
@@ -20,21 +20,38 @@ pub struct AppState {
     pub gateway: GatewayClient,
     /// See `ServerConfig::max_edge`.
     pub max_edge: u32,
+    /// Set when `PHOTOTAG_WHISPER_URL` is.
+    pub whisper: Option<transcribe::WhisperClient>,
 }
 
 pub async fn create_app_state(config: ServerConfig) -> Result<AppState> {
     Ok(AppState {
         gateway: GatewayClient::new(&config),
         max_edge: config.max_edge,
+        whisper: config.whisper_url.as_deref().map(|u| {
+            transcribe::WhisperClient::new(
+                u,
+                std::time::Duration::from_secs(config.whisper_timeout_secs),
+            )
+        }),
     })
 }
 
+/// Largest audio accepted: 2 hours of 16 kHz mono 16-bit WAV is 230 MB.
+pub const MAX_AUDIO_BYTES: usize = 240 * 1024 * 1024;
+
 pub fn build_router(state: AppState) -> Router {
     Router::new()
-        .route("/tag", post(tag::tag_handler))
-        .route("/config", get(config_handler))
         // Default axum body limit (2MB) is too small for real photos.
-        .layer(DefaultBodyLimit::max(25 * 1024 * 1024))
+        .route(
+            "/tag",
+            post(tag::tag_handler).layer(DefaultBodyLimit::max(25 * 1024 * 1024)),
+        )
+        .route(
+            "/transcribe",
+            post(transcribe::transcribe_handler).layer(DefaultBodyLimit::max(MAX_AUDIO_BYTES)),
+        )
+        .route("/config", get(config_handler))
         .with_state(state)
 }
 
@@ -44,5 +61,6 @@ async fn config_handler(State(state): State<AppState>) -> Json<ServerInfo> {
         model: state.gateway.model().to_string(),
         max_edge: state.max_edge,
         prompt: state.gateway.prompt().to_string(),
+        transcribe: state.whisper.is_some(),
     })
 }

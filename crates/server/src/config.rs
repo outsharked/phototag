@@ -37,4 +37,16 @@ pub struct ServerConfig {
     /// photo's folder and date when known.
     #[arg(long, env = "PHOTOTAG_PROMPT")]
     pub prompt: Option<String>,
+
+    /// Base URL of a whisper.cpp server (or a gateway passing requests through to one), e.g.
+    /// `http://gateway:8080/whisper`; `/inference` is appended. Unset: `POST /transcribe`
+    /// answers 501. Turn on the server's voice-activity detection (`--vad`), or silence and
+    /// music come back as invented text.
+    #[arg(long, env = "PHOTOTAG_WHISPER_URL")]
+    pub whisper_url: Option<String>,
+
+    /// Seconds to wait for a transcription (whisper.cpp on a GPU does an hour of audio in about
+    /// a minute).
+    #[arg(long, env = "PHOTOTAG_WHISPER_TIMEOUT_SECS", default_value_t = 600)]
+    pub whisper_timeout_secs: u64,
 }

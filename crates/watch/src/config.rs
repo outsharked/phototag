@@ -97,6 +97,8 @@ pub struct RootConfig {
 #[serde(default)]
 pub struct WatchSettings {
     pub extensions: Vec<String>,
+    /// Video and audio to transcribe (see `media.rs`); empty turns transcription off.
+    pub media_extensions: Vec<String>,
     pub debounce_ms: u64,
     /// Directory names skipped entirely (NAS housekeeping: thumbnails,
     /// recycle bins, snapshots). Synology's `@eaDir` holds JPEG thumbnails of
@@ -127,6 +129,10 @@ impl Default for WatchSettings {
                 "webp".into(),
                 "heic".into(),
             ],
+            media_extensions: DEFAULT_MEDIA_EXTENSIONS
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
             debounce_ms: 2000,
             ignore_dirs: DEFAULT_IGNORE_DIRS.iter().map(|s| s.to_string()).collect(),
         }
@@ -148,20 +154,36 @@ impl WatchSettings {
         self.ignore_dirs.iter().any(|d| *d == name)
     }
 
-    /// True if `path`'s extension (case-insensitive) is in the allow-list.
+    /// True if `path` is a photo, video or audio file this service handles.
     pub fn matches_extension(&self, path: &Path) -> bool {
-        path.extension()
-            .and_then(|e| e.to_str())
-            .map(|e| {
-                let e = e.to_lowercase();
-                self.extensions
-                    .iter()
-                    .any(|allowed| allowed.to_lowercase() == e)
-            })
-            .unwrap_or(false)
+        self.is_photo(path) || self.is_media(path)
+    }
+
+    /// True if `path`'s extension (case-insensitive) is a photo extension.
+    pub fn is_photo(&self, path: &Path) -> bool {
+        has_extension(path, &self.extensions)
+    }
+
+    /// True if `path`'s extension (case-insensitive) is a video or audio extension.
+    pub fn is_media(&self, path: &Path) -> bool {
+        has_extension(path, &self.media_extensions)
     }
 }
 
+fn has_extension(path: &Path, list: &[String]) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| list.iter().any(|allowed| allowed.eq_ignore_ascii_case(e)))
+        .unwrap_or(false)
+}
+
+/// Media transcribed by default: the video phones and cameras write, and common audio.
+pub const DEFAULT_MEDIA_EXTENSIONS: &[&str] = &[
+    // video
+    "mp4", "mov", "m4v", "3gp", "mkv", "avi", "mts", "m2ts", "webm", "wmv", "mpg", "mpeg",
+    // audio
+    "mp3", "m4a", "wav", "flac", "ogg", "opus", "aac", "wma", "amr", "aif", "aiff",
+];
 pub fn load_config(path: &Path) -> Result<Config> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("reading config file {}", path.display()))?;

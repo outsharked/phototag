@@ -143,8 +143,10 @@ pub struct ScannedFile<'a> {
     pub mtime: i64,
     /// Every keyword on the file, phototag bookkeeping included.
     pub keywords: &'a [String],
-    /// The file's description, if it has one.
+    /// The file's description, if it has one (for video or audio: its subtitles' words).
     pub description: Option<&'a str>,
+    /// Done, whatever the keywords say: a recording's marker (`subtitles` when it has a sidecar).
+    pub marker: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -279,7 +281,10 @@ impl Index {
     /// are `existing` on an untagged file (they predate phototag) and `file`
     /// on a tagged one (origin unknown).
     pub fn upsert_scanned(&self, f: &ScannedFile, scan_id: i64) -> Result<i64> {
-        let marker = find_phototag_marker(f.keywords).map(|v| format!("phototag:v{v}"));
+        let marker = f
+            .marker
+            .map(str::to_string)
+            .or_else(|| find_phototag_marker(f.keywords).map(|v| format!("phototag:v{v}")));
         let status = if marker.is_some() {
             Status::Tagged
         } else {
@@ -468,6 +473,35 @@ impl Index {
             }
         })?;
         log_event_tx(&tx, Some(id), "tagged", Some(&format!("{duration_ms} ms")))?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Records transcribed video or audio: `marker` is `subtitles` (a sidecar was written) or
+    /// `no-speech`; `text` is the words, searched like a description.
+    pub fn mark_transcribed(
+        &self,
+        id: i64,
+        marker: &str,
+        text: Option<&str>,
+        duration_ms: i64,
+        detail: &str,
+    ) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let n = tx.execute(
+            "UPDATE files SET status = 'tagged', marker = ?2, attempts = attempts + 1,
+                 last_attempt = ?3, last_error = NULL, duration_ms = ?4, tagged_at = ?3, priority = 0,
+                 description = ?5
+             WHERE id = ?1",
+            params![id, marker, now(), duration_ms, text],
+        )?;
+        if n == 0 {
+            bail!("no indexed file with id {id}");
+        }
+        // Media has no keywords; this rebuilds its search text from the new words.
+        replace_keywords(&tx, id, &[], |_| Source::Existing)?;
+        log_event_tx(&tx, Some(id), "transcribed", Some(detail))?;
         tx.commit()?;
         Ok(())
     }
@@ -969,6 +1003,7 @@ mod tests {
                     mtime,
                     keywords,
                     description: None,
+                    marker: None,
                 },
                 scan_id,
             )

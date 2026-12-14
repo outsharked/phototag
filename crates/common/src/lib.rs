@@ -33,6 +33,21 @@ pub struct ServerInfo {
     pub model: String,
     pub max_edge: u32,
     pub prompt: String,
+    /// True when the server can transcribe audio (`POST /transcribe`).
+    #[serde(default)]
+    pub transcribe: bool,
+}
+
+/// `POST /transcribe`'s reply: the speech in a 16 kHz mono WAV.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TranscribeResponse {
+    /// SubRip subtitles; `None` when no speech was found.
+    pub srt: Option<String>,
+    /// The words alone, one segment per line (empty when no speech).
+    pub text: String,
+    /// The language whisper detected, e.g. "english".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
 }
 
 #[cfg(test)]

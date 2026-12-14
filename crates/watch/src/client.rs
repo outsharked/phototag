@@ -1,10 +1,11 @@
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
-use phototag_common::{TagContext, TagResponse};
+use phototag_common::{TagContext, TagResponse, TranscribeResponse};
 
 /// phototag-server refused the image itself (HTTP 422, e.g. a format it
-/// can't decode). Retrying won't help; the file is marked `skipped`.
+/// can't decode), or a recording has nothing to transcribe. Retrying won't help;
+/// the file is marked `skipped`.
 #[derive(Debug)]
 pub struct UnprocessableImage(pub String);
 
@@ -78,8 +79,31 @@ impl TaggerClient {
             .await
             .context("parsing phototag-server response")
     }
-}
 
+    /// Sends a 16 kHz mono WAV; returns the subtitles (`srt: None` when there's no speech).
+    pub async fn transcribe(&self, wav: Vec<u8>) -> Result<TranscribeResponse> {
+        let url = format!("{}/transcribe", self.server_url.trim_end_matches('/'));
+        let response = self
+            .http
+            .post(&url)
+            .header(reqwest::header::CONTENT_TYPE, "audio/wav")
+            .body(wav)
+            // Long recordings: the server allows whisper 10 minutes.
+            .timeout(std::time::Duration::from_secs(660))
+            .send()
+            .await
+            .with_context(|| format!("POST {url}"))?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            bail!("phototag-server returned {status}: {body}");
+        }
+        response
+            .json()
+            .await
+            .context("parsing phototag-server response")
+    }
+}
 fn content_type_for(path: &Path) -> &'static str {
     match path
         .extension()

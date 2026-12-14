@@ -56,7 +56,7 @@ async fn backfill_root(
             continue;
         }
         let path = entry.path();
-        if !watch.matches_extension(path) {
+        if !watch.is_photo(path) {
             continue;
         }
         match tag_one_file(path, client, reindex_outdated).await {

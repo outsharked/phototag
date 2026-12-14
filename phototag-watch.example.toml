@@ -16,6 +16,10 @@ path = "/photos/pictures"   # as mounted in the container
 
 [watch]
 extensions = ["jpg", "jpeg", "png", "tif", "tiff", "webp", "heic"]
+# Video and audio transcribed into .srt subtitles by --serve (needs ffmpeg and a
+# phototag-server with PHOTOTAG_WHISPER_URL). Default: common video and audio
+# formats; [] turns transcription off.
+# media_extensions = ["mp4", "mov", "mkv", "avi", "mts", "mp3", "m4a", "wav", "flac"]
 debounce_ms = 2000
 # Directory names skipped everywhere (default: NAS housekeeping such as
 # Synology's @eaDir thumbnails, #recycle, #snapshot).

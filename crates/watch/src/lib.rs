@@ -4,6 +4,7 @@ pub mod config;
 pub mod exif;
 pub mod feed;
 pub mod index;
+pub mod media;
 pub mod pipeline;
 pub mod quiet;
 pub mod service;

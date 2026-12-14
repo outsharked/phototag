@@ -94,6 +94,14 @@ pub struct ScanSummary {
 /// The index setting that keeps a pause across restarts.
 const PAUSED_KEY: &str = "paused";
 
+/// Index markers for transcribed media (video or audio): it has a subtitle sidecar, or whisper heard no speech.
+pub const MARKER_SUBTITLES: &str = "subtitles";
+pub const MARKER_NO_SPEECH: &str = "no-speech";
+
+fn plural(n: usize, word: &str) -> String {
+    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
+}
+
 /// What the worker did with one file.
 #[derive(Debug, PartialEq, Eq)]
 pub enum WorkResult {
@@ -173,7 +181,9 @@ impl Service {
     pub fn set_settings(&self, s: RuntimeSettings) {
         let rescan = {
             let mut cur = self.settings.lock().unwrap();
-            let rescan = cur.roots != s.roots || cur.watch.extensions != s.watch.extensions;
+            let rescan = cur.roots != s.roots
+                || cur.watch.extensions != s.watch.extensions
+                || cur.watch.media_extensions != s.watch.media_extensions;
             *cur = s;
             rescan
         };
@@ -351,6 +361,23 @@ impl Service {
             return Ok(());
         }
         summary.new_or_changed += 1;
+        if self.settings().watch.is_media(path) {
+            // Never opened here: video or audio is done when it has subtitles.
+            let words = crate::media::read_sidecar_text(path);
+            self.index.upsert_scanned(
+                &ScannedFile {
+                    path: path_str,
+                    root,
+                    size,
+                    mtime,
+                    keywords: &[],
+                    description: words.as_deref(),
+                    marker: words.as_ref().map(|_| MARKER_SUBTITLES),
+                },
+                scan_id,
+            )?;
+            return Ok(());
+        }
         let (meta, error) = match self.exif.read_meta(path).await {
             Ok(m) => (m, None),
             Err(e) => (crate::exif::FileMeta::default(), Some(e)),
@@ -363,6 +390,7 @@ impl Service {
                 mtime,
                 keywords: &meta.keywords,
                 description: meta.description.as_deref(),
+                marker: None,
             },
             scan_id,
         )?;
@@ -509,7 +537,11 @@ impl Service {
         });
         let client = TaggerClient::new(settings.server_url.clone());
         let started = Instant::now();
-        let outcome = self.tag_file(id, Path::new(&path), &client).await;
+        let outcome = if settings.watch.is_media(Path::new(&path)) {
+            self.transcribe_file(id, Path::new(&path), &client).await
+        } else {
+            self.tag_file(id, Path::new(&path), &client).await
+        };
         let ms = started.elapsed().as_millis() as i64;
         self.state().current = None;
         match outcome {
@@ -525,6 +557,72 @@ impl Service {
                 Ok(WorkResult::Failed)
             }
         }
+    }
+
+    /// The speech in a video or audio file into a `.srt` sidecar. Too short, silent, or already subtitled: no
+    /// request. No speech: recorded in the index, no sidecar.
+    async fn transcribe_file(&self, id: i64, path: &Path, client: &TaggerClient) -> Result<()> {
+        let started = Instant::now();
+        if let Some(words) = crate::media::read_sidecar_text(path) {
+            self.index.mark_transcribed(
+                id,
+                MARKER_SUBTITLES,
+                Some(&words),
+                0,
+                "already has subtitles",
+            )?;
+            return Ok(());
+        }
+        let probe = crate::media::probe(path)
+            .await
+            .map_err(|e| UnprocessableImage(format!("{e:#}")))?;
+        if !probe.has_audio {
+            return Err(UnprocessableImage("no sound".into()).into());
+        }
+        if probe.seconds < crate::media::MIN_SECONDS {
+            return Err(UnprocessableImage(format!(
+                "too short to transcribe ({:.1} s)",
+                probe.seconds
+            ))
+            .into());
+        }
+        let wav = crate::media::extract_wav(path, &std::env::temp_dir().join("phototag")).await?;
+        let t = client.transcribe(wav).await?;
+        let ms = started.elapsed().as_millis() as i64;
+        let lang = t.language.as_deref().unwrap_or("unknown language");
+        match &t.srt {
+            Some(srt) => {
+                // Under the lock keyword edits use, like every write next to the photos.
+                let _guard = self.write_lock.lock().await;
+                let written = crate::media::write_sidecar(path, srt).await?;
+                // One appeared in the meantime: it wins, and its words are what's searched.
+                let words = if written {
+                    t.text.clone()
+                } else {
+                    crate::media::read_sidecar_text(path).unwrap_or_default()
+                };
+                let detail = format!(
+                    "{} in {:.0} s of {lang}{}",
+                    plural(words.lines().count(), "line"),
+                    probe.seconds,
+                    if written {
+                        ""
+                    } else {
+                        "; kept the subtitles already there"
+                    }
+                );
+                self.index
+                    .mark_transcribed(id, MARKER_SUBTITLES, Some(&words), ms, &detail)?;
+                tracing::info!(path = %path.display(), ms, "transcribed: {detail}");
+            }
+            None => {
+                let detail = format!("no speech in {:.0} s", probe.seconds);
+                self.index
+                    .mark_transcribed(id, MARKER_NO_SPEECH, None, ms, &detail)?;
+                tracing::info!(path = %path.display(), ms, "{detail}");
+            }
+        }
+        Ok(())
     }
 
     async fn tag_file(&self, id: i64, path: &Path, client: &TaggerClient) -> Result<()> {
