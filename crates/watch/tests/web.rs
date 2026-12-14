@@ -45,6 +45,7 @@ pub async fn ui_with_server(n: usize, server_url: String) -> Ui {
         scan_interval: Duration::from_secs(3600),
         max_attempts: 3,
         server_url,
+        quiet_hours: Vec::new(),
     };
     let service = Service::new(
         Arc::new(Index::open_in_memory().unwrap()),
@@ -133,10 +134,10 @@ async fn dashboard_shows_counts_and_activity() {
 async fn pause_and_resume_change_state() {
     let ui = ui(1).await;
     let (_, body) = ui.post("/pause", &[]).await;
-    assert!(body.contains("Paused."));
+    assert!(body.contains("<strong>Paused</strong>"));
     assert!(ui.service.status().unwrap().paused);
     let (_, body) = ui.post("/resume", &[]).await;
-    assert!(!body.contains("Paused."));
+    assert!(!body.contains("<strong>Paused</strong>"));
     assert!(!ui.service.status().unwrap().paused);
 }
 
@@ -175,8 +176,16 @@ async fn status_fragment_and_assets_are_served() {
         "a PNG file"
     );
     let (_, page) = ui.get("/").await;
-    assert!(page.contains(r#"<link rel="icon" href="/favicon.ico""#));
-    assert!(page.contains(r#"<link rel="apple-touch-icon" href="/apple-touch-icon.png">"#));
+    assert!(page.contains(r#"<link rel="icon" href="/favicon.ico?v="#));
+    assert!(page.contains(r#"<link rel="icon" href="/icon-32.png?v="#));
+    assert!(page.contains(r#"<link rel="apple-touch-icon" href="/apple-touch-icon.png?v="#));
+    let r = ui
+        .http
+        .get(format!("{}/icon-32.png?v=2", ui.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.headers()["content-type"], "image/png");
 }
 
 #[tokio::test]
@@ -535,6 +544,41 @@ async fn config_change_of_root_is_scanned_and_reset_restores() {
     assert!(page.contains("Back to the config file"));
     assert!(!page.contains("changed here"));
     assert_eq!(ui.service.settings().roots[0].name, "pictures");
+}
+
+#[tokio::test]
+async fn quiet_hours_set_on_the_config_page_show_on_the_dashboard() {
+    let ui = ui(1).await;
+    let roots = format!(
+        "pictures = {}",
+        ui.service.settings().roots[0].path.display()
+    );
+    let url = ui.service.settings().server_url;
+    let (_, page) = ui.get("/config").await;
+    assert!(page.contains("The service's clock"), "{page}");
+
+    let mut form = config_form(&roots, &url);
+    form.push(("quiet_hours", "lunchtime"));
+    let (_, page) = ui.post("/config", &form).await;
+    assert!(page.contains("Not saved"), "a bad window is refused");
+
+    let mut form = config_form(&roots, &url);
+    form.push(("quiet_hours", "every day 0:00-24:00"));
+    let (_, page) = ui.post("/config", &form).await;
+    assert!(page.contains("Saved."), "{page}");
+    assert!(
+        page.contains("daily 00:00-24:00"),
+        "shown in its canonical form"
+    );
+    let (_, status) = ui.get("/fragments/status").await;
+    assert!(status.contains("Quiet hours"), "{status}");
+
+    ui.post("/pause", &[]).await;
+    let (_, status) = ui.get("/fragments/status").await;
+    assert!(
+        status.contains("until you resume"),
+        "a pause shows over quiet hours"
+    );
 }
 
 #[tokio::test]

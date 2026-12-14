@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::RootConfig;
 use crate::index::Index;
+use crate::quiet::QuietWindow;
 use crate::service::RuntimeSettings;
 
 const KEY: &str = "overrides";
@@ -26,6 +27,8 @@ pub struct Overrides {
     pub max_attempts: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_hours: Option<Vec<QuietWindow>>,
 }
 
 impl Overrides {
@@ -62,6 +65,9 @@ impl Overrides {
         if let Some(u) = &self.server_url {
             s.server_url = u.clone();
         }
+        if let Some(q) = &self.quiet_hours {
+            s.quiet_hours = q.clone();
+        }
         s
     }
 
@@ -79,6 +85,7 @@ impl Overrides {
             ),
             max_attempts: differs(&base.max_attempts, &wanted.max_attempts),
             server_url: differs(&base.server_url, &wanted.server_url),
+            quiet_hours: differs(&base.quiet_hours, &wanted.quiet_hours),
         }
     }
 }
@@ -93,6 +100,9 @@ pub struct SettingsForm {
     pub scan_interval_hours: String,
     pub max_attempts: String,
     pub server_url: String,
+    /// One window per line, e.g. `Mon-Fri 09:00-18:00`.
+    #[serde(default)]
+    pub quiet_hours: String,
 }
 
 impl SettingsForm {
@@ -108,6 +118,12 @@ impl SettingsForm {
             scan_interval_hours: format_hours(s.scan_interval.as_secs()),
             max_attempts: s.max_attempts.to_string(),
             server_url: s.server_url.clone(),
+            quiet_hours: s
+                .quiet_hours
+                .iter()
+                .map(|w| w.to_string())
+                .collect::<Vec<_>>()
+                .join("\n"),
         }
     }
 
@@ -201,6 +217,11 @@ impl SettingsForm {
             errors.push("phototag-server URL must start with http:// or https://".into());
         }
 
+        match crate::quiet::parse_lines(&self.quiet_hours) {
+            Ok(q) => s.quiet_hours = q,
+            Err(e) => errors.extend(e),
+        }
+
         if errors.is_empty() {
             Ok(s)
         } else {
@@ -233,6 +254,7 @@ mod tests {
             scan_interval: Duration::from_secs(86400),
             max_attempts: 3,
             server_url: "http://tagger:8080".into(),
+            quiet_hours: Vec::new(),
         }
     }
 
@@ -294,6 +316,7 @@ mod tests {
             scan_interval_hours: "0".into(),
             max_attempts: "x".into(),
             server_url: "tagger:8080".into(),
+            quiet_hours: "Mon 09:00-18:00\nlunch".into(),
         };
         let errors = form.validate(&b).unwrap_err();
         let all = errors.join("\n");
@@ -306,6 +329,7 @@ mod tests {
             "Scan interval",
             "Attempts",
             "http://",
+            "Quiet hours: \"lunch\"",
         ] {
             assert!(all.contains(needle), "missing {needle:?} in:\n{all}");
         }

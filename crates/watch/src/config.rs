@@ -31,6 +31,9 @@ pub struct ServiceSettings {
     pub max_attempts: i64,
     /// Optional fsfeed change feed (see FeedConfig).
     pub changes: Option<FeedConfig>,
+    /// When to start no new tagging, in local time: `["Mon-Fri 09:00-18:00"]`. See
+    /// [`crate::quiet`] for the format.
+    pub quiet_hours: Vec<crate::quiet::QuietWindow>,
 }
 
 /// An fsfeed server (github.com/jamietre/fsfeed) on the machine that owns the
@@ -79,6 +82,7 @@ impl Default for ServiceSettings {
             scan_interval_secs: None,
             changes: None,
             max_attempts: 3,
+            quiet_hours: Vec::new(),
         }
     }
 }

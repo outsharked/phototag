@@ -1,6 +1,6 @@
 [package]
 name = "phototag-watch"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2021"
 
 [[bin]]
@@ -13,6 +13,7 @@ path = "src/lib.rs"
 
 [dependencies]
 phototag-common = { path = "../common" }
+jiff = { workspace = true }
 anyhow = { workspace = true }
 clap = { workspace = true }
 notify = "8"

@@ -27,6 +27,11 @@
         <span class="muted">before a file stays failed until retried by hand</span></td>
     </tr>
     <tr>
+      <th>Quiet hours<div class="muted">{{ src.quiet_hours }}</div></th>
+      <td><textarea name="quiet_hours" rows="3" style="width:100%; font:13px ui-monospace, monospace" placeholder="Mon-Fri 09:00-18:00">{{ form.quiet_hours }}</textarea>
+        <div class="muted">No new tagging in these times, so the GPU stays quiet. One per line: days, then a time range, e.g. <code>Mon-Fri 09:00-18:00</code>, <code>Sat,Sun 10:00-12:00</code>, <code>daily 23:00-07:00</code> (an end before the start runs past midnight). Days can also be <code>weekdays</code> or <code>weekends</code>. The service's clock: {{ local_time }}.</div></td>
+    </tr>
+    <tr>
       <th>phototag-server URL<div class="muted">{{ src.server_url }}</div></th>
       <td><input type="text" name="server_url" value="{{ form.server_url }}" style="width:100%"></td>
     </tr>

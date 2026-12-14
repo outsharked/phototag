@@ -5,6 +5,7 @@ pub mod exif;
 pub mod feed;
 pub mod index;
 pub mod pipeline;
+pub mod quiet;
 pub mod service;
 pub mod settings;
 pub mod watcher;

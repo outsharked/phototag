@@ -60,6 +60,7 @@ pub fn router(state: WebState) -> Router {
         .route("/assets/style.css", get(style_css))
         .route("/favicon.ico", get(favicon))
         .route("/apple-touch-icon.png", get(touch_icon))
+        .route("/icon-32.png", get(icon_32))
         .with_state(state)
 }
 
@@ -116,6 +117,8 @@ pub struct StatusView {
     pub rate: String,
     pub eta: String,
     pub paused: bool,
+    /// In quiet hours: when they end.
+    pub quiet_until: Option<String>,
     pub current: Option<CurrentView>,
     pub last_error: Option<String>,
     pub scan_running: bool,
@@ -175,6 +178,7 @@ fn status_view(service: &Service) -> WebResult<StatusView> {
             .map_or_else(|| "—".to_string(), |r| r.to_string()),
         eta,
         paused: st.paused,
+        quiet_until: st.quiet_until,
         current: st.current.map(|cur| CurrentView {
             id: cur.id,
             path: cur.path,
@@ -480,6 +484,7 @@ pub struct Sources {
     pub scan_interval: &'static str,
     pub max_attempts: &'static str,
     pub server_url: &'static str,
+    pub quiet_hours: &'static str,
 }
 
 #[derive(Template)]
@@ -492,6 +497,8 @@ struct ConfigPage {
     errors: Vec<String>,
     message: Option<&'static str>,
     server: Result<phototag_common::ServerInfo, String>,
+    /// The service's local time, which quiet hours follow.
+    local_time: String,
 }
 
 async fn server_info(url: &str) -> Result<phototag_common::ServerInfo, String> {
@@ -532,7 +539,9 @@ async fn config_view(
             scan_interval: src(o.scan_interval_secs.is_some()),
             max_attempts: src(o.max_attempts.is_some()),
             server_url: src(o.server_url.is_some()),
+            quiet_hours: src(o.quiet_hours.is_some()),
         },
+        local_time: jiff::Zoned::now().strftime("%a %H:%M %Z").to_string(),
         has_overrides: o != Overrides::default(),
         server: server_info(&current.server_url).await,
         form,
@@ -819,6 +828,16 @@ async fn touch_icon() -> impl IntoResponse {
             (header::CACHE_CONTROL, "public, max-age=86400"),
         ],
         include_bytes!("../../assets/apple-touch-icon.png").as_slice(),
+    )
+}
+
+async fn icon_32() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        include_bytes!("../../assets/icon-32.png").as_slice(),
     )
 }
 

@@ -1,6 +1,6 @@
 """Draws the phototag icon: favicon.ico, apple-touch-icon.png and a 512 px PNG.
 
-Usage: python3 make-icon.py <out-dir>   (needs Pillow). Copy favicon.ico and
+Usage: python3 make-icon.py <out-dir>   (needs Pillow). Copy favicon.ico, icon-32.png and
 apple-touch-icon.png into this folder afterwards.
 """
 import math, sys
@@ -68,6 +68,7 @@ big = draw()
 out = sys.argv[1]
 big.resize((512, 512), Image.LANCZOS).save(f"{out}/icon-512.png")
 big.resize((180, 180), Image.LANCZOS).save(f"{out}/apple-touch-icon.png")
+big.resize((32, 32), Image.LANCZOS).save(f"{out}/icon-32.png")
 sizes = [16, 24, 32, 48, 64, 128, 256]
 big.resize((256, 256), Image.LANCZOS).save(f"{out}/favicon.ico", sizes=[(s, s) for s in sizes])
 # preview sheet at real small sizes, on light and dark

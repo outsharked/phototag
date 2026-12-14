@@ -62,6 +62,7 @@ async fn main() -> anyhow::Result<()> {
             scan_interval: config.service.scan_interval(),
             max_attempts: config.service.max_attempts,
             server_url: config.server_url.clone(),
+            quiet_hours: config.service.quiet_hours.clone(),
         };
         let svc = service::Service::new(index, ExifTool::new(), settings, cli.paused);
         if let Some(feed_cfg) = config.service.changes.clone() {

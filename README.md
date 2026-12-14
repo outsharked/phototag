@@ -116,6 +116,14 @@ listen address (default `0.0.0.0:8081`), how often the roots are rescanned
   retry), a page per photo (preview, keywords by source, add/remove,
   re-tag), keyword search, and a config page.
 
+**Pause and quiet hours.** Pause on the dashboard holds tagging until you
+press Resume, restarts included. Quiet hours do the same on a weekly
+schedule, in the machine's local time, so a GPU in the room you work in
+stays quiet: set `quiet_hours = ["Mon-Fri 09:00-18:00"]` under `[service]`
+or on the config page. Each window is days then a time range: `Mon-Fri`,
+`Sat,Sun`, `weekdays`, `weekends` or `daily`, and an end before the start
+runs past midnight (`daily 23:00-07:00`). A photo already being tagged
+finishes first.
 **Libraries on a NAS.** Watching files doesn't work over SMB or NFS, so
 for a library mounted from a NAS, run
 [fsfeed](https://github.com/jamietre/fsfeed) on the NAS and add a

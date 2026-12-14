@@ -28,6 +28,7 @@ cache_dir = "/data/cache"                # thumbnails; keep on local disk
 listen_addr = "0.0.0.0:8081"
 # scan_interval_secs = 86400             # full rescan; default daily, weekly with [service.changes]
 max_attempts = 3                         # per file, before it stays "failed"
+# quiet_hours = ["Mon-Fri 09:00-18:00"]  # no new tagging then (local time); also on the config page
 
 # Optional: poll an fsfeed server (https://github.com/jamietre/fsfeed) on the
 # machine that owns the photos for what changed, every interval_secs. Useful

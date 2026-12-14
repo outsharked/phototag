@@ -13,8 +13,11 @@
 <div class="card">
   <div class="row">
     {% if s.paused %}
-      <strong>Paused.</strong>
+      <strong>Paused</strong> <span class="muted">until you resume, restarts included.</span>
       <button class="primary" hx-post="/resume" hx-target="#status">Resume</button>
+    {% else if let Some(until) = s.quiet_until %}
+      <strong>Quiet hours</strong> <span class="muted">until {{ until }}: no tagging until then. <a href="/config">Change</a></span>
+      <button hx-post="/pause" hx-target="#status">Pause</button>
     {% else %}
       {% if let Some(c) = s.current %}
         <a class="current-thumb" href="/photo/{{ c.id }}"><img src="/thumb/{{ c.id }}" alt=""></a>

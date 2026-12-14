@@ -16,6 +16,7 @@ use crate::config::{RootConfig, WatchSettings};
 use crate::exif::ExifTool;
 use crate::index::{now, Counts, Index, ScannedFile};
 use crate::pipeline::{is_phototag_keyword, merge_keywords, parse_rejected, rejected_keyword};
+use crate::quiet::QuietWindow;
 use crate::settings::Overrides;
 use phototag_common::TagContext;
 
@@ -28,6 +29,8 @@ pub struct RuntimeSettings {
     pub scan_interval: Duration,
     pub max_attempts: i64,
     pub server_url: String,
+    /// When the worker starts no new tagging (local time).
+    pub quiet_hours: Vec<QuietWindow>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -50,6 +53,8 @@ pub struct CurrentFile {
 pub struct Status {
     pub counts: Counts,
     pub paused: bool,
+    /// In quiet hours: when they end ("18:00", "Mon 09:00").
+    pub quiet_until: Option<String>,
     pub current: Option<CurrentFile>,
     pub tagged_last_hour: i64,
     /// Tagging rate over the last hour's tags, per hour; `None` until there are enough to tell.
@@ -86,10 +91,15 @@ pub struct ScanSummary {
     pub removed: u64,
 }
 
+/// The index setting that keeps a pause across restarts.
+const PAUSED_KEY: &str = "paused";
+
 /// What the worker did with one file.
 #[derive(Debug, PartialEq, Eq)]
 pub enum WorkResult {
     Idle,
+    /// Quiet hours: nothing was started.
+    Quiet,
     Tagged,
     Failed,
     Skipped,
@@ -127,6 +137,12 @@ impl Service {
                 settings.clone()
             }
         };
+        // A pause from the UI lasts until Resume, across restarts.
+        let paused = paused
+            || matches!(
+                index.get_setting(PAUSED_KEY),
+                Ok(Some(serde_json::Value::Bool(true)))
+            );
         Arc::new(Service {
             index,
             exif,
@@ -171,6 +187,8 @@ impl Service {
         Overrides::diff(&self.base, &s).save(&self.index)?;
         self.index.log_event(None, "settings changed", None)?;
         self.set_settings(s);
+        // Quiet hours may have just ended.
+        self.wake_worker.notify_one();
         Ok(())
     }
 
@@ -183,10 +201,12 @@ impl Service {
         let t = now();
         let (tagged_last_hour, first) = self.index.events_window("tagged", t - 3600)?;
         let tagged_per_hour = first.and_then(|f| per_hour(tagged_last_hour, f, t));
+        let quiet_until = self.quiet_state(jiff::Zoned::now().datetime());
         let st = self.state();
         Ok(Status {
             counts,
             paused: st.paused,
+            quiet_until,
             current: st.current.clone(),
             tagged_last_hour,
             tagged_per_hour,
@@ -202,14 +222,24 @@ impl Service {
         f(g.get_or_insert_with(Default::default));
     }
 
-    /// Pauses the worker. A file already being tagged finishes first.
+    /// Pauses the worker until [`Service::resume`], restarts included. A file already being tagged
+    /// finishes first.
     pub fn pause(&self) {
         self.state().paused = true;
+        if let Err(e) = self
+            .index
+            .set_setting(PAUSED_KEY, &serde_json::Value::Bool(true))
+        {
+            tracing::warn!("pause won't survive a restart: {e:#}");
+        }
         let _ = self.index.log_event(None, "paused", None);
     }
 
     pub fn resume(&self) {
         self.state().paused = false;
+        if let Err(e) = self.index.delete_setting(PAUSED_KEY) {
+            tracing::warn!("a restart may pause again: {e:#}");
+        }
         let _ = self.index.log_event(None, "resumed", None);
         self.wake_worker.notify_one();
     }
@@ -447,7 +477,22 @@ impl Service {
     }
 
     /// Tags the next queued file, if any.
+    /// In quiet hours at local time `at`: when they end, as shown on the dashboard.
+    pub fn quiet_state(&self, at: jiff::civil::DateTime) -> Option<String> {
+        let windows = self.settings().quiet_hours;
+        if !crate::quiet::is_quiet(&windows, at) {
+            return None;
+        }
+        Some(match crate::quiet::quiet_until(&windows, at) {
+            Some(end) => crate::quiet::describe_end(at, end),
+            None => "never: every hour of the week is quiet".into(),
+        })
+    }
+
     pub async fn work_one(&self) -> Result<WorkResult> {
+        if self.quiet_state(jiff::Zoned::now().datetime()).is_some() {
+            return Ok(WorkResult::Quiet);
+        }
         let settings = self.settings();
         let Some((id, path)) = self
             .index
@@ -613,12 +658,33 @@ impl Service {
     /// file's attempts in seconds.
     pub async fn run_worker(self: Arc<Self>) {
         let mut consecutive_failures = 0u32;
+        let mut was_quiet = false;
         loop {
             if self.state().paused {
                 self.wake_worker.notified().await;
                 continue;
             }
-            match self.work_one().await {
+            let result = self.work_one().await;
+            let quiet = matches!(result, Ok(WorkResult::Quiet));
+            if quiet != was_quiet {
+                let _ = self.index.log_event(
+                    None,
+                    if quiet {
+                        "quiet hours"
+                    } else {
+                        "quiet hours ended"
+                    },
+                    None,
+                );
+                was_quiet = quiet;
+            }
+            match result {
+                Ok(WorkResult::Quiet) => {
+                    // Checked every half minute; saving settings wakes it sooner.
+                    let _ =
+                        tokio::time::timeout(Duration::from_secs(30), self.wake_worker.notified())
+                            .await;
+                }
                 Ok(WorkResult::Idle) => {
                     consecutive_failures = 0;
                     let _ =

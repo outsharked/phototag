@@ -16,6 +16,7 @@ fn make_test_jpeg(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
 
 #[tokio::test]
 async fn backfill_tags_untagged_files_across_multiple_roots() {
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
     let gateway_url = spawn_mock_gateway("dog, beach").await;
     let server_url = spawn_phototag_server(gateway_url).await;
     let client = TaggerClient::new(server_url);
@@ -51,6 +52,7 @@ async fn backfill_tags_untagged_files_across_multiple_roots() {
 
 #[tokio::test]
 async fn backfill_can_be_restricted_to_a_single_named_root() {
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
     let gateway_url = spawn_mock_gateway("dog, beach").await;
     let server_url = spawn_phototag_server(gateway_url).await;
     let client = TaggerClient::new(server_url);
@@ -86,6 +88,7 @@ async fn backfill_can_be_restricted_to_a_single_named_root() {
 
 #[tokio::test]
 async fn backfill_errors_when_only_root_names_a_nonexistent_root() {
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
     let gateway_url = spawn_mock_gateway("dog, beach").await;
     let server_url = spawn_phototag_server(gateway_url).await;
     let client = TaggerClient::new(server_url);
@@ -110,6 +113,7 @@ async fn backfill_errors_when_only_root_names_a_nonexistent_root() {
 
 #[tokio::test]
 async fn backfill_survives_a_root_with_a_nonexistent_path() {
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
     let gateway_url = spawn_mock_gateway("dog, beach").await;
     let server_url = spawn_phototag_server(gateway_url).await;
     let client = TaggerClient::new(server_url);
@@ -143,6 +147,7 @@ async fn backfill_survives_a_root_with_a_nonexistent_path() {
 
 #[tokio::test]
 async fn backfill_reindexes_outdated_files_only_when_requested() {
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
     let gateway_url = spawn_mock_gateway("dog, beach").await;
     let server_url = spawn_phototag_server(gateway_url).await;
     let client = TaggerClient::new(server_url);

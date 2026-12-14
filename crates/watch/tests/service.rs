@@ -31,6 +31,7 @@ fn service(root: &Path, server_url: String, paused: bool) -> Arc<Service> {
         scan_interval: Duration::from_secs(3600),
         max_attempts: 2,
         server_url,
+        quiet_hours: Vec::new(),
     };
     Service::new(
         Arc::new(Index::open_in_memory().unwrap()),
@@ -310,4 +311,69 @@ async fn a_scan_indexes_descriptions_already_in_the_photos() {
         svc.index.search("walden", None, 0, 10).unwrap().items.len(),
         1
     );
+}
+
+#[tokio::test]
+async fn a_pause_survives_a_restart_until_resumed() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = spawn_mock_phototag_server(&["dog"]).await;
+    let index = Arc::new(Index::open_in_memory().unwrap());
+    let settings = |url: String| RuntimeSettings {
+        roots: vec![RootConfig {
+            name: "pictures".into(),
+            path: dir.path().to_path_buf(),
+        }],
+        watch: WatchSettings::default(),
+        scan_interval: Duration::from_secs(3600),
+        max_attempts: 2,
+        server_url: url,
+        quiet_hours: Vec::new(),
+    };
+    let first = Service::new(index.clone(), ExifTool::new(), settings(url.clone()), false);
+    first.pause();
+    drop(first);
+
+    let second = Service::new(index.clone(), ExifTool::new(), settings(url.clone()), false);
+    assert!(
+        second.status().unwrap().paused,
+        "still paused after a restart"
+    );
+    second.resume();
+    drop(second);
+
+    let third = Service::new(index, ExifTool::new(), settings(url), false);
+    assert!(!third.status().unwrap().paused, "resume is remembered too");
+}
+
+#[tokio::test]
+async fn quiet_hours_start_no_tagging_until_they_are_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    photo(dir.path(), "a.jpg");
+    let svc = service(
+        dir.path(),
+        spawn_mock_phototag_server(&["dog"]).await,
+        false,
+    );
+    svc.scan_all().await.unwrap();
+
+    let mut s = svc.settings();
+    s.quiet_hours = vec!["daily 00:00-24:00".parse().unwrap()];
+    svc.save_settings(s.clone()).unwrap();
+    assert_eq!(svc.work_one().await.unwrap(), WorkResult::Quiet);
+    assert_eq!(
+        svc.status().unwrap().counts.pending,
+        1,
+        "nothing was tagged"
+    );
+    assert!(svc
+        .status()
+        .unwrap()
+        .quiet_until
+        .unwrap()
+        .starts_with("never"));
+
+    s.quiet_hours.clear();
+    svc.save_settings(s).unwrap();
+    assert_eq!(svc.status().unwrap().quiet_until, None);
+    assert_eq!(svc.work_one().await.unwrap(), WorkResult::Tagged);
 }
