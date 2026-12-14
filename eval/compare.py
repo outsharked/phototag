@@ -4,8 +4,9 @@
   compare.py sample <library-root> <sample.json> [--n 50] [--seed 1]
   compare.py run    <sample.json> <results.jsonl> [--url http://localhost:11434/v1] [--model qwen3-vl:32b-instruct]
                     [--only VARIANT,...]
-  compare.py page   <sample.json> <results.jsonl> <out.html>
+  compare.py page   <sample.json> <results.jsonl> <out.html> [--variants V1,V2,...]
   compare.py stats  <results.jsonl>
+  compare.py reparse <results.jsonl>     (re-derive keywords after changing the clean-up; no model calls)
 
 `sample` picks a plain random sample of the library, so it resembles the bulk run.
 `run` sends every photo through every variant (see VARIANTS) to an OpenAI-compatible
@@ -116,6 +117,33 @@ Step 2: list 3 to 8 keywords someone would type into a search box to find this e
 
 Return JSON only: {{"caption": "...", "keywords": ["...", "..."]}}"""
 
+SCHEMA_D = {
+    "type": "object",
+    "required": ["caption", "keywords", "text"],
+    "properties": {
+        "caption": {"type": "string"},
+        "keywords": {"type": "array", "items": {"type": "string"}, "maxItems": 10},
+        "text": {"type": "array", "items": {"type": "string"}, "maxItems": 4},
+    },
+}
+
+PROMPT_D = """Look at this photo from a personal family/travel library so it can be found later by searching.
+{context}
+
+Return JSON only: {{"caption": "...", "keywords": ["...", "..."], "text": ["..."]}}
+
+caption: one plain sentence saying who or what is in the photo, what is happening, and where.
+
+keywords: 3 to 10 words someone would type into a search box to find this photo. Include, when they apply:
+- the setting (beach, kitchen, forest, parking lot, conference room, ...);
+- the event or occasion (wedding, birthday, conference, festival, breakfast, ...);
+- the main subjects: people as "baby", "child", "man", "woman", "couple", "family", "group" or "crowd"; animals by species;
+- specific things that stand out, named precisely ("griddle", "crab claw", "carousel", "pickup truck");
+- at most two activities, as single -ing words ("eating", "sliding").
+Each keyword is a lowercase, singular, everyday noun or noun phrase of at most two words. Use one word per idea, the most specific common word. Mention clothing only when it is the point (wedding dress, costume, uniform). Never use colours, lighting, moods, "indoor", "outdoor", "people", numbers, or photo words like "selfie" or "close-up" unless the photo is one.
+
+text: up to 4 proper names that are clearly readable in the photo: the name of a business, brand, product, band, place, event or organisation (for example "Keller Williams Realty", "Yamaha", "Epcot"). Only names: not sentences, phrases, dates, slogans or ordinary words. Copy them as written. Leave the list empty when there is no readable name, and never guess."""
+
 # name -> (prompt kind, max edge)
 VARIANTS = {
     "current@1920": ("current", 1920),
@@ -124,6 +152,7 @@ VARIANTS = {
     "B@1280": ("B", 1280),
     "B@1024": ("B", 1024),
     "C@1920": ("C", 1920),
+    "D@1280": ("D", 1280),
 }
 
 # ---------------------------------------------------------------- keyword clean-up
@@ -136,14 +165,28 @@ SYNONYMS = {"live music": "concert", "gig": "concert", "performance": "concert",
             "infant": "baby", "friends": "friend", "seaside": "beach", "shore": "beach", "ocean": "sea"}
 IRREGULAR = {"children": "child", "people": "people", "men": "man", "women": "woman", "feet": "foot", "teeth": "tooth",
              "mice": "mouse", "geese": "goose", "fish": "fish", "sheep": "sheep", "deer": "deer", "glasses": "glasses",
-             "dishes": "dish", "boxes": "box", "buses": "bus", "leaves": "leaf", "knives": "knife", "wolves": "wolf"}
+             "dishes": "dish", "boxes": "box", "buses": "bus", "leaves": "leaf", "knives": "knife", "wolves": "wolf",
+             "sunglasses": "sunglasses", "gras": "gras", "jeans": "jeans", "pants": "pants", "shorts": "shorts",
+             "scissors": "scissors", "binoculars": "binoculars", "series": "series", "species": "species",
+             "news": "news", "clothes": "clothes", "stairs": "stairs", "goggles": "goggles"}
+# Readable-text entries starting with these are phrases, not names.
+TEXT_STOP = {"the", "a", "an", "what", "how", "when", "where", "why", "who", "go", "now", "me", "my", "you", "your",
+             "we", "our", "is", "are", "to", "of", "in", "on", "for", "and", "this", "that", "it", "s"}
 LATIN = re.compile(r"^[a-z][a-z0-9' -]*$")
 NUMBER = re.compile(r"^(\d+|one|two|three|four|five|six|seven|eight|nine|ten|several|many|multiple)\b")
 
 
+COLOURS = {"red", "orange", "yellow", "green", "blue", "purple", "pink", "brown", "black", "white", "gray", "grey",
+           "beige", "tan", "teal", "turquoise", "gold", "golden", "silver", "colorful", "colourful"}
+
+
 def singular(word):
+    if word.endswith("'s"):
+        return word
     if word in IRREGULAR:
         return IRREGULAR[word]
+    if word.endswith("sses"):
+        return word[:-2]
     if len(word) <= 3 or word.endswith(("ss", "us", "is", "ics")):
         return word
     if word.endswith("ies") and len(word) > 4:
@@ -162,7 +205,7 @@ def normalise(words, limit=8):
         if not k or not LATIN.match(k) or NUMBER.match(k):
             continue
         parts = k.split(" ")
-        if len(parts) > 2:
+        if len(parts) > 2 or parts[0] in COLOURS:
             continue
         parts[-1] = singular(parts[-1])
         k = " ".join(parts)
@@ -205,7 +248,20 @@ def keywords_for(kind, text):
             words.append(pw)
         words += list(obj.get("subjects") or []) + list(obj.get("activities") or [])
         return normalise(words), obj.get("caption"), True
-    return normalise(obj.get("keywords") or []), obj.get("caption"), True
+    kws = normalise(obj.get("keywords") or [], limit=10)
+    if kind == "D":  # readable names: kept whole (up to 4 words), not singularised
+        seen = {singular(k.split(" ")[-1]) if " " not in k else k for k in kws} | set(kws)
+        for t in obj.get("text") or []:
+            t = re.sub(r"\s+", " ", str(t).strip().lower())
+            if not t or not LATIN.match(t) or len(t.split()) > 4 or len(t) < 3:
+                continue
+            if t.split()[0] in TEXT_STOP or t in STOPLIST:
+                continue
+            words = t.split()
+            if " ".join(words[:-1] + [singular(words[-1])]) in kws or t in kws:
+                continue  # already a keyword, e.g. "dermatology associate" vs "dermatology associates"
+            kws.append(t)
+    return kws, obj.get("caption"), True
 
 # ---------------------------------------------------------------- photos
 
@@ -305,8 +361,10 @@ def cmd_run(a):
                     prompt, schema = PROMPT_A, None
                 elif kind == "B":
                     prompt, schema = PROMPT_B.format(schema=json.dumps(SCHEMA_B), context=ctx), SCHEMA_B
-                else:
+                elif kind == "C":
                     prompt, schema = PROMPT_C.format(context=ctx), SCHEMA_C
+                else:
+                    prompt, schema = PROMPT_D.format(context=ctx), SCHEMA_D
                 t0 = time.time()
                 try:
                     resp = request(a.url, a.model, prompt, jpeg, schema, kind != "current")
@@ -331,6 +389,17 @@ def load_results(path):
         r = json.loads(line)
         res[(r["path"], r["variant"])] = r
     return res
+
+
+def cmd_reparse(a):
+    out = []
+    for line in open(a.results):
+        r = json.loads(line)
+        if not r["error"]:
+            r["keywords"], r["caption"], r["parsed"] = keywords_for(VARIANTS[r["variant"]][0], r["raw"])
+        out.append(json.dumps(r) + "\n")
+    open(a.results, "w").writelines(out)
+    print(f"re-derived keywords for {len(out)} results")
 
 
 def cmd_stats(a):
@@ -371,7 +440,7 @@ def cmd_page(a):
     rng = random.Random(7)
     rows = []
     for i, path in enumerate(sample["photos"]):
-        variants = [v for v in VARIANTS if (path, v) in res]
+        variants = [v for v in VARIANTS if (path, v) in res and (not a.variants or v in a.variants.split(","))]
         if not variants:
             continue
         rng.shuffle(variants)
@@ -390,7 +459,7 @@ def cmd_page(a):
             src = ""
         rows.append(f"""<section data-photo="{html.escape(rel)}"><div class=photo><img loading=lazy src="{src}" alt="(unreadable image)">
 <div class=path>{html.escape(rel)}</div></div><div class=cards>{''.join(cards)}</div></section>""")
-    page = PAGE.replace("{ROWS}", "\n".join(rows)).replace("{N}", str(len(rows))).replace("{KEY}", html.escape(os.path.basename(a.results)))
+    page = PAGE.replace("{ROWS}", "\n".join(rows)).replace("{N}", str(len(rows))).replace("{KEY}", html.escape(os.path.basename(a.out)))
     open(a.out, "w").write(page)
     print(f"{len(rows)} photos -> {a.out}")
 
@@ -448,9 +517,12 @@ def main():
     r.add_argument("--url", default="http://localhost:11434/v1"); r.add_argument("--model", default="qwen3-vl:32b-instruct")
     r.add_argument("--only")
     p = sub.add_parser("page"); p.add_argument("sample"); p.add_argument("results"); p.add_argument("out")
+    p.add_argument("--variants", help="comma-separated: only these, e.g. D@1280,C@1920")
     t = sub.add_parser("stats"); t.add_argument("results")
+    rp = sub.add_parser("reparse", help="re-derive keywords from the stored replies after changing the clean-up")
+    rp.add_argument("results")
     a = ap.parse_args()
-    {"sample": cmd_sample, "run": cmd_run, "page": cmd_page, "stats": cmd_stats}[a.cmd](a)
+    {"sample": cmd_sample, "run": cmd_run, "page": cmd_page, "stats": cmd_stats, "reparse": cmd_reparse}[a.cmd](a)
 
 
 if __name__ == "__main__":
