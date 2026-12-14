@@ -175,10 +175,14 @@ and `cargo fmt --check` passing, plus a commit.
 
 ## Task 13: deployment (homelab repo, separate)
 
-- **Stack on docker-lxc:**
-  - the photo share mounted read-write (the same pattern as docker-lxc's existing SMB mounts);
-  - the data volume on local disk;
-  - `phototag-server` with `PHOTOTAG_GATEWAY_URL` set to reveillm's `home` profile and
-    `PHOTOTAG_GATEWAY_MODEL=@vision`.
+- **Plain services, no Docker:** both binaries (built in the `Dockerfile`'s
+  `build` stage) run under systemd in a container shared with other small
+  services, each with its own user. `exiftool` comes from the distribution.
+- **The photo share** is mounted read-write on the host and passed into that
+  container, owned by phototag's user only; the index and thumbnails are on
+  local disk.
+- **`phototag-server`** listens on localhost, with `PHOTOTAG_GATEWAY_URL` set
+  to the gateway's profile and `PHOTOTAG_GATEWAY_MODEL=@vision`.
+- **Changes** come from an fsfeed instance on the NAS (`[service.changes]`).
 - **Reverse proxy:** a LAN-only hostname.
 - **First run:** a scan, then the backfill starts, newest first.

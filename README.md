@@ -41,6 +41,26 @@ docker build -t phototag-watch --target watch .
 photo library mounted read-write (keywords go into the files), its config
 file, and a `/data` volume on local disk for the index and thumbnails.
 
+## Running without Docker
+
+The two programs are single binaries. To run them as ordinary services
+(for example under systemd), build them on a system whose C library is no
+newer than the target's — the `build` stage of the `Dockerfile` uses Debian
+bookworm, so its binaries run on bookworm and later:
+
+```bash
+docker build --target build -t phototag-build .
+id=$(docker create phototag-build)
+docker cp "$id":/build/target/release/phototag-server .
+docker cp "$id":/build/target/release/phototag-watch .
+docker rm "$id"
+```
+
+Then install `exiftool` (Debian: `libimage-exiftool-perl`) and run
+`phototag-server` with its environment variables and
+`phototag-watch --serve --config …` as a user that can write the photos.
+Keep `phototag-server` on `127.0.0.1` if nothing else needs it.
+
 ## Running `phototag-server`
 
 ```bash
