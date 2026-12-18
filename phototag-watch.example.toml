@@ -40,7 +40,7 @@ max_attempts = 3                         # per file, before it stays "failed"
 
 # Find the faces in photos and recognise people who have been named (--serve only).
 # Off by default: the first pass takes up to a second per photo, on the CPU of the
-# machine running phototag-server. There are no pages for naming people yet.
+# machine running phototag-server. Can also be turned on under Config in the UI.
 # [faces]
 # enabled = true
 # auto_threshold = 0.55     # similarity from which a face gets a name without asking

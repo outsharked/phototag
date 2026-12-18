@@ -184,7 +184,8 @@ keywords that are already there, including ones written by other tools, are kept
 ## Privacy
 
 Face embeddings are biometric data. They stay in the local index and are never sent anywhere.
-Deleting a person deletes their embeddings. The README should say this plainly.
+Deleting a person should delete their embeddings (not built yet). The README says how to delete
+them all.
 
 ## Testing
 
@@ -246,9 +247,10 @@ automatically.
 1. ~~**Quality spike (no UI)**~~: done, see "Spike results".
 2. ~~Server `/faces` and its model packaging.~~ Done.
 3. ~~The index tables, the face pass and matching.~~ Done, except for its pause and resume, which
-   come with the UI.
+   came with the UI.
 4. ~~Writing to files and importing existing regions.~~ Done.
-5. The People, Review and Photo-page UI.
+5. ~~The People, Review and Photo-page UI.~~ Done, except for drawing a box around a missed face
+   and deleting a person along with their embeddings.
 
 ## Open questions
 

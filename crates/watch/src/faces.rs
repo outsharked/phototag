@@ -97,7 +97,7 @@ impl FaceSource {
         }
     }
 
-    fn parse(s: &str) -> Option<FaceSource> {
+    pub(crate) fn parse(s: &str) -> Option<FaceSource> {
         Some(match s {
             "file" => FaceSource::File,
             "user" => FaceSource::User,
@@ -149,7 +149,7 @@ enum Match {
 
 /// Summed in lanes, which the compiler can turn into vector instructions: matching a whole library
 /// is little else than this.
-fn dot(a: &[f32], b: &[f32]) -> f32 {
+pub(crate) fn dot(a: &[f32], b: &[f32]) -> f32 {
     let (a, a_rest) = a.as_chunks::<16>();
     let (b, b_rest) = b.as_chunks::<16>();
     let mut lanes = [0.0f32; 16];
@@ -221,13 +221,13 @@ fn to_blob(v: &[f32]) -> Vec<u8> {
     v.iter().flat_map(|f| f.to_le_bytes()).collect()
 }
 
-fn from_blob(b: &[u8]) -> Embedding {
+pub(crate) fn from_blob(b: &[u8]) -> Embedding {
     let words = b.as_chunks::<4>().0;
     words.iter().map(|w| f32::from_le_bytes(*w)).collect()
 }
 
 /// A person's name as it will go into files: one keyword, one level of a hierarchy.
-fn clean_name(name: &str) -> Result<&str> {
+pub(crate) fn clean_name(name: &str) -> Result<&str> {
     let name = name.trim();
     ensure!(!name.is_empty(), "the name is empty");
     ensure!(
@@ -242,10 +242,11 @@ fn clean_name(name: &str) -> Result<&str> {
 }
 
 /// Embeddings made by the models in use now: only those can be compared.
-const IS_CURRENT: &str =
+pub(crate) const IS_CURRENT: &str =
     "model = (SELECT json_extract(value, '$') FROM settings WHERE key = 'faces_model')";
 /// Faces that are examples, as a condition on `faces`.
-const IS_EXAMPLE: &str = "source IN ('user', 'file') AND person_id IS NOT NULL AND ignored = 0";
+pub(crate) const IS_EXAMPLE: &str =
+    "source IN ('user', 'file') AND person_id IS NOT NULL AND ignored = 0";
 /// Faces still looking for a name.
 const IS_OPEN: &str = "(source IS NULL OR source = 'suggested') AND ignored = 0";
 
@@ -379,7 +380,7 @@ pub struct NamesJob {
 const WANTED: &str =
     "CASE WHEN f.ignored = 0 AND f.source IN ('user', 'file', 'auto') THEN p.name END";
 
-fn unwritten() -> String {
+pub(crate) fn unwritten() -> String {
     format!(
         "(({WANTED}) COLLATE BINARY IS NOT f.written_name
           OR (f.written_name IS NOT NULL AND (f.source = 'auto') <> f.written_auto))"
@@ -430,8 +431,8 @@ impl Index {
 
     /// Keeps the faces found in a photo, and names the ones it can. A face that was already known
     /// keeps its name, unless the file (`people`) says otherwise: there, names may have been given,
-    /// changed or removed with another program. Returns how many faces there are, or `None` when the file has changed since
-    /// it was queued, and is to be looked at again.
+    /// changed or removed with another program. Returns how many faces there are, or `None` when the
+    /// file has changed since it was queued, and is to be looked at again.
     pub fn store_faces(
         &self,
         job: &FaceJob,
@@ -619,19 +620,20 @@ impl Index {
         Ok(())
     }
 
-    /// The next photo to write names into (or take them out of).
-    pub fn next_names_job(&self, max_attempts: i64) -> Result<Option<NamesJob>> {
+    /// The next photo to write names into (or take them out of); only `file`, if given.
+    pub fn next_names_job(&self, max_attempts: i64, file: Option<i64>) -> Result<Option<NamesJob>> {
         let conn = self.conn();
         let sql = format!(
             "SELECT n.id, n.path, n.size, n.mtime, n.faces_width, n.faces_height
              FROM faces f JOIN files n ON n.id = f.file_id LEFT JOIN people p ON p.id = f.person_id
              WHERE {} AND n.faces_model IS NOT NULL AND n.names_attempts < ?1
+                 AND (?2 IS NULL OR n.id = ?2)
              ORDER BY n.names_attempts, n.id LIMIT 1",
             unwritten()
         );
         let found = conn
             .prepare_cached(&sql)?
-            .query_row([max_attempts], |r| {
+            .query_row(params![max_attempts, file], |r| {
                 let file = FaceJob {
                     id: r.get(0)?,
                     path: r.get(1)?,
@@ -815,22 +817,7 @@ impl Index {
                  FROM faces f LEFT JOIN people p ON p.id = f.person_id
                  WHERE f.file_id = ?1 ORDER BY f.x, f.id",
             )?
-            .query_map([file], |r| {
-                Ok(FaceRow {
-                    id: r.get(0)?,
-                    file_id: r.get(1)?,
-                    x: r.get(2)?,
-                    y: r.get(3)?,
-                    w: r.get(4)?,
-                    h: r.get(5)?,
-                    person: r.get(6)?,
-                    source: r
-                        .get::<_, Option<String>>(7)?
-                        .and_then(|s| FaceSource::parse(&s)),
-                    group: r.get(8)?,
-                    ignored: r.get(9)?,
-                })
-            })?
+            .query_map([file], crate::people::face_row)?
             .collect::<rusqlite::Result<_>>()?;
         Ok(rows)
     }

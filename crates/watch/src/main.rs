@@ -73,9 +73,7 @@ async fn main() -> anyhow::Result<()> {
         }
         tokio::spawn(svc.clone().run_scheduler());
         tokio::spawn(svc.clone().run_worker());
-        if config.faces.enabled {
-            tokio::spawn(svc.clone().run_face_worker());
-        }
+        tokio::spawn(svc.clone().run_face_worker());
         let app = phototag_watch::web::router(phototag_watch::web::WebState::new(
             svc,
             config.service.cache_dir.clone(),

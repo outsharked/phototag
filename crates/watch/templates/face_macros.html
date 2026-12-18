@@ -1,0 +1,14 @@
+{% macro names(list) %}<datalist id="names">{% for n in list %}<option value="{{ n }}"></option>{% endfor %}</datalist>{% endmacro %}
+{% macro grid(faces, ticked) %}
+<div class="faces-grid">
+  {% for f in faces %}
+  <div class="face">
+    <label><input type="checkbox" name="face" value="{{ f.id }}" autocomplete="off"{% if ticked %} checked{% endif %}><img src="/face/{{ f.id }}" loading="lazy" alt="face"></label>
+    <div class="of"><a href="/photo/{{ f.file_id }}">photo</a>{% if f.auto %}<span class="muted" title="Matched automatically">auto</span>{% endif %}</div>
+  </div>
+  {% endfor %}
+</div>
+{% endmacro %}
+{% macro ticks() %}<button type="button" data-tick="all">Tick all</button>
+<button type="button" data-tick="none">Untick all</button>
+<span class="muted" data-count></span>{% endmacro %}

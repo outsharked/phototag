@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% import "face_macros.html" as m %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<p><a href="/people">← People</a></p>
+<h1>{{ title }} <span class="muted">({{ total }})</span></h1>
+{% call m::names(names) %}{% endcall %}
+<form class="card faces{% if ticked %} dim{% endif %}" method="post" action="/faces/name">
+  <p class="muted" style="margin-top:0">{{ help }} Shift-click ticks a range.{% if pager.pages > 1 %} This is for the faces on this page only.{% endif %}</p>
+  <input type="hidden" name="back" value="{{ back }}">
+  {% call m::grid(faces, ticked) %}{% endcall %}
+  <div class="row bar-actions">
+    <input type="text" name="name" list="names" placeholder="Name" autocomplete="off" required aria-label="Name">
+    <button class="primary" type="submit" data-needs-faces>Name ticked</button>
+    {% if ignored %}<button type="submit" formaction="/faces/restore" formnovalidate data-needs-faces>Put back</button>
+    {% else %}<button type="submit" formaction="/faces/ignore" formnovalidate data-needs-faces title="Strangers, or not faces at all">Ignore</button>{% endif %}
+    {% call m::ticks() %}{% endcall %}
+  </div>
+</form>
+{% include "pager.html" %}
+<script src="/assets/faces.js" defer></script>
+{% endblock %}

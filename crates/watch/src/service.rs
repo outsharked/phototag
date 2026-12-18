@@ -3,7 +3,7 @@
 //! a time. The web UI reads [`Service::status`] and calls the control methods.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -14,7 +14,7 @@ use walkdir::WalkDir;
 use crate::client::{ServerUnavailable, TaggerClient, UnprocessableImage};
 use crate::config::{RootConfig, WatchSettings};
 use crate::exif::ExifTool;
-use crate::faces::{FaceSettings, NamesJob};
+use crate::faces::{FaceRow, FaceSettings, FaceSource, NamesJob};
 use crate::ignore::IgnoreRules;
 use crate::index::{now, Counts, Index, ScannedFile};
 use crate::pipeline::{is_phototag_keyword, merge_keywords, parse_rejected, rejected_keyword};
@@ -83,6 +83,8 @@ pub fn per_hour(count: i64, first: i64, now: i64) -> Option<i64> {
 #[derive(Debug, Default)]
 struct WorkerState {
     paused: bool,
+    faces_paused: bool,
+    faces_error: Option<String>,
     /// "Run now" during quiet hours: tagging goes on until this local time.
     quiet_override: Option<jiff::civil::DateTime>,
     current: Option<CurrentFile>,
@@ -100,6 +102,8 @@ pub struct ScanSummary {
 
 /// The index setting that keeps a pause across restarts.
 const PAUSED_KEY: &str = "paused";
+/// The same for looking for faces.
+const FACES_PAUSED_KEY: &str = "faces_paused";
 /// The index setting that keeps a quiet-hours override ("Run now") across restarts: its end, as a
 /// local date-time.
 const QUIET_OVERRIDE_KEY: &str = "quiet_override_until";
@@ -156,6 +160,10 @@ pub struct Service {
     wake_worker: Notify,
     wake_scanner: Notify,
     wake_faces: Notify,
+    /// The examples changed since faces were last matched.
+    rematch_wanted: AtomicBool,
+    /// Held while matching or grouping all faces, which are slow and shouldn't overlap.
+    match_lock: tokio::sync::Mutex<()>,
     last_scan_id: AtomicI64,
     /// Held across every read-modify-write of a photo's keywords (tagging
     /// and UI edits), so they can't interleave and drop each other's changes.
@@ -185,6 +193,10 @@ impl Service {
                 index.get_setting(PAUSED_KEY),
                 Ok(Some(serde_json::Value::Bool(true)))
             );
+        let faces_paused = matches!(
+            index.get_setting(FACES_PAUSED_KEY),
+            Ok(Some(serde_json::Value::Bool(true)))
+        );
         let quiet_override = match index.get_setting(QUIET_OVERRIDE_KEY) {
             Ok(Some(serde_json::Value::String(s))) => s.parse().ok(),
             _ => None,
@@ -196,12 +208,15 @@ impl Service {
             settings: Mutex::new(effective),
             state: Mutex::new(WorkerState {
                 paused,
+                faces_paused,
                 quiet_override,
                 ..Default::default()
             }),
             wake_worker: Notify::new(),
             wake_scanner: Notify::new(),
             wake_faces: Notify::new(),
+            rematch_wanted: AtomicBool::new(false),
+            match_lock: tokio::sync::Mutex::new(()),
             last_scan_id: AtomicI64::new(0),
             write_lock: tokio::sync::Mutex::new(()),
             feed: Mutex::new(None),
@@ -241,6 +256,9 @@ impl Service {
         self.set_settings(s);
         // Quiet hours may have just ended.
         self.wake_worker.notify_one();
+        // New thresholds count for faces still without a name.
+        self.rematch_wanted.store(true, Ordering::SeqCst);
+        self.wake_faces.notify_one();
         Ok(())
     }
 
@@ -805,13 +823,32 @@ impl Service {
     /// as rejected in the file, so re-tagging doesn't bring it back.
     pub async fn remove_keyword(&self, id: i64, keyword: &str) -> Result<()> {
         let lower = keyword.trim().to_lowercase();
-        let from_ai = self
+        // The name of somebody in the photo: then it isn't them, and the face loses its name too.
+        let theirs = |f: &FaceRow| {
+            f.source != Some(FaceSource::Suggested)
+                && f.person.as_ref().is_some_and(|p| p.to_lowercase() == lower)
+        };
+        let faces: Vec<i64> = self
             .index
-            .file(id)?
-            .context("no such file")?
-            .keywords
+            .faces_in(id)?
             .iter()
-            .any(|k| k.keyword.to_lowercase() == lower && k.source == crate::index::Source::Ai);
+            .filter(|f| theirs(f))
+            .map(|f| f.id)
+            .collect();
+        if !faces.is_empty() {
+            self.index.reject_faces(&faces)?;
+            self.write_names_in(id).await?;
+            self.rematch_wanted.store(true, Ordering::SeqCst);
+            self.wake_faces.notify_one();
+        }
+        let has = |k: &crate::index::Keyword| k.keyword.to_lowercase() == lower;
+        let keywords = self.index.file(id)?.context("no such file")?.keywords;
+        if !faces.is_empty() && !keywords.iter().any(has) {
+            return Ok(());
+        }
+        let from_ai = keywords
+            .iter()
+            .any(|k| has(k) && k.source == crate::index::Source::Ai);
         let detail = if from_ai {
             format!("rejected {keyword}")
         } else {
@@ -967,7 +1004,7 @@ impl Service {
     /// Writes the names of the people in the next photo that doesn't have them yet into its file.
     pub async fn write_names_to_one(&self) -> Result<NameWork> {
         let settings = self.settings();
-        let Some(job) = self.index.next_names_job(settings.max_attempts)? else {
+        let Some(job) = self.index.next_names_job(settings.max_attempts, None)? else {
             return Ok(NameWork::Idle);
         };
         match self.write_names(&job, &settings).await {
@@ -1015,19 +1052,135 @@ impl Service {
         Ok(NameWork::Written)
     }
 
+    /// Writes the names in one photo now, for somebody looking at it.
+    pub async fn write_names_in(&self, file: i64) -> Result<()> {
+        let settings = self.settings();
+        for _ in 0..3 {
+            let Some(job) = self.index.next_names_job(i64::MAX, Some(file))? else {
+                return Ok(());
+            };
+            if let Err(e) = self.write_names(&job, &settings).await {
+                self.index.names_failed(file, &format!("{e:#}"))?;
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    /// To be called after faces were named, rejected, ignored or restored: matches the others
+    /// again, and has the names written. Returns when that's done or after a moment, whichever
+    /// comes first; it goes on in the background.
+    pub async fn faces_changed(self: &Arc<Self>) {
+        self.rematch_wanted.store(true, Ordering::SeqCst);
+        let svc = self.clone();
+        let matching = tokio::spawn(async move {
+            svc.rematch_if_wanted().await;
+            svc.wake_faces.notify_one();
+        });
+        let _ = tokio::time::timeout(Duration::from_millis(700), matching).await;
+    }
+
+    async fn rematch_if_wanted(self: &Arc<Self>) {
+        let _guard = self.match_lock.lock().await;
+        if !self.rematch_wanted.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        let svc = self.clone();
+        self.log_matching(move || svc.index.rematch_faces(&svc.settings().faces).map(drop))
+            .await;
+    }
+
+    /// Matches and groups all faces, once there are no more photos to look at.
+    async fn regroup(self: &Arc<Self>) {
+        self.rematch_wanted.store(true, Ordering::SeqCst);
+        self.rematch_if_wanted().await;
+        let _guard = self.match_lock.lock().await;
+        let svc = self.clone();
+        self.log_matching(move || svc.index.regroup_faces()).await;
+    }
+
+    async fn log_matching(&self, f: impl FnOnce() -> Result<()> + Send + 'static) {
+        match tokio::task::spawn_blocking(f).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => tracing::error!("matching faces: {e:#}"),
+            Err(e) => tracing::error!("matching faces: {e}"),
+        }
+    }
+
+    /// Stops looking for faces until [`Service::resume_faces`], restarts included. Names given
+    /// meanwhile are still written.
+    pub fn pause_faces(&self) -> Result<()> {
+        self.state().faces_paused = true;
+        self.index
+            .set_setting(FACES_PAUSED_KEY, &serde_json::Value::Bool(true))
+    }
+
+    pub fn resume_faces(&self) -> Result<()> {
+        self.state().faces_paused = false;
+        self.wake_faces.notify_one();
+        self.index.delete_setting(FACES_PAUSED_KEY)
+    }
+
+    /// Whether looking for faces is paused, and what last went wrong with it.
+    pub fn faces_state(&self) -> (bool, Option<String>) {
+        let st = self.state();
+        (st.faces_paused, st.faces_error.clone())
+    }
+
     /// The face worker loop: goes through the photos in the background, whatever the quiet hours or
-    /// a pause of the tagging, as it doesn't use the GPU.
+    /// a pause of the tagging, as it doesn't use the GPU. Does nothing while faces are turned off.
     pub async fn run_face_worker(self: Arc<Self>) {
         let mut consecutive_failures = 0u32;
+        let mut found_some = false;
+        let mut names_failed = 0u32;
+        let mut names_after = None;
         loop {
-            match self.write_names_to_one().await {
-                Ok(NameWork::Idle) => {}
-                Ok(_) => continue,
-                Err(e) => tracing::error!("writing names: {e:#}"),
+            if !self.settings().faces.enabled {
+                self.wake_faces.notified().await;
+                continue;
             }
-            let wait = match self.find_faces_in_one().await {
-                Ok(FaceWork::Found(_) | FaceWork::Skipped) => {
+            self.rematch_if_wanted().await;
+            if names_after.is_none_or(|t| t <= std::time::Instant::now()) {
+                match self.write_names_to_one().await {
+                    Ok(NameWork::Idle) => {}
+                    Ok(NameWork::Failed) => {
+                        // Several in a row: the photos are probably out of reach for now. Don't
+                        // use up everyone's attempts.
+                        names_failed += 1;
+                        if names_failed >= 5 {
+                            let wait = Duration::from_secs(60);
+                            names_after = Some(std::time::Instant::now() + wait);
+                        }
+                        continue;
+                    }
+                    Ok(_) => {
+                        names_failed = 0;
+                        names_after = None;
+                        continue;
+                    }
+                    Err(e) => tracing::error!("writing names: {e:#}"),
+                }
+            }
+            if self.state().faces_paused {
+                let wait = Duration::from_secs(60);
+                let _ = tokio::time::timeout(wait, self.wake_faces.notified()).await;
+                continue;
+            }
+            let found = self.find_faces_in_one().await;
+            match &found {
+                Ok(FaceWork::Failed) => {}
+                Ok(_) => self.state().faces_error = None,
+                Err(e) => self.state().faces_error = Some(format!("{e:#}")),
+            }
+            let wait = match found {
+                Ok(work @ (FaceWork::Found(_) | FaceWork::Skipped)) => {
+                    found_some |= matches!(work, FaceWork::Found(1..));
                     consecutive_failures = 0;
+                    continue;
+                }
+                Ok(FaceWork::Idle) if found_some => {
+                    found_some = false;
+                    self.regroup().await;
                     continue;
                 }
                 Ok(FaceWork::Idle) => 60,

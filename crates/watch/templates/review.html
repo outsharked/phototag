@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% import "face_macros.html" as m %}
+{% block title %}Review{% endblock %}
+{% block content %}
+<p><a href="/people">← People</a></p>
+{% if let Some(r) = r %}
+<h1>Is this {{ r.name }}? <span class="muted">({{ left }} left)</span></h1>
+{% call m::names(names) %}{% endcall %}
+<form class="card" method="post" action="/faces/name">
+  <input type="hidden" name="face" value="{{ r.face.id }}">
+  <input type="hidden" name="back" value="{{ r.next }}">
+  <div class="review">
+    <div>
+      <img class="face-img big" src="/face/{{ r.face.id }}" alt="The face in question">
+      <p class="path"><a href="/photo/{{ r.face.file_id }}">{{ r.photo }}</a></p>
+      <a href="/photo/{{ r.face.file_id }}"><img src="/thumb/{{ r.face.file_id }}" alt="The whole photo" style="max-width:200px; border-radius:6px"></a>
+    </div>
+    <div>
+      <div class="muted">{{ r.name }}'s most similar faces</div>
+      <div class="faces-grid">{% for e in r.examples %}<img class="face-img" src="/face/{{ e }}" alt="{{ r.name }}">{% endfor %}</div>
+    </div>
+  </div>
+  <div class="row" style="margin-top:1rem">
+    <button class="primary" type="submit" formaction="/faces/confirm" formnovalidate data-key="y">Yes <kbd>y</kbd></button>
+    <button type="submit" formaction="/faces/reject" formnovalidate data-key="n">No <kbd>n</kbd></button>
+    <button type="submit" formaction="/faces/ignore" formnovalidate data-key="i" title="A stranger, or not a face">Ignore <kbd>i</kbd></button>
+    <a class="btn" href="{{ r.next }}" data-key="s">Skip <kbd>s</kbd></a>
+  </div>
+  <div class="row" style="margin-top:.6rem">
+    <input type="text" name="name" list="names" placeholder="Somebody else" autocomplete="off" required data-key="o" aria-label="Somebody else">
+    <button type="submit">Name</button> <kbd>o</kbd>
+  </div>
+</form>
+<script src="/assets/faces.js" defer></script>
+{% else %}
+<h1>Review</h1>
+<div class="card">
+  {% if left > 0 %}That was the last one. {{ left }} are still open: <a href="/review">start again</a>.
+  {% else %}Nothing to review.{% endif %}
+</div>
+{% endif %}
+{% endblock %}

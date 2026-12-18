@@ -1,6 +1,6 @@
 [package]
 name = "phototag-watch"
-version = "0.5.1"
+version = "0.6.0"
 edition = "2021"
 
 [[bin]]
@@ -29,6 +29,7 @@ walkdir = "2"
 ignore = "0.4"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 askama = "0.16.1"
+form_urlencoded = "1.2"
 axum = "0.8"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff", "webp"] }
 

@@ -18,6 +18,7 @@ use crate::service::Service;
 use crate::settings::{Overrides, SettingsForm};
 
 mod format;
+mod people;
 mod thumbs;
 pub use format::{ago, duration, file_name, url_encode};
 use thumbs::{Kind, Thumbnailer, PLACEHOLDER_SVG};
@@ -60,6 +61,8 @@ pub fn router(state: WebState) -> Router {
         .route("/preview/{id}", get(preview))
         .route("/assets/htmx.min.js", get(htmx_js))
         .route("/assets/style.css", get(style_css))
+        .route("/assets/faces.js", get(faces_js))
+        .merge(people::routes())
         .route("/favicon.ico", get(favicon))
         .route("/apple-touch-icon.png", get(touch_icon))
         .route("/icon-32.png", get(icon_32))
@@ -217,6 +220,7 @@ fn status_view(service: &Service) -> WebResult<StatusView> {
 struct DashboardPage {
     nav: &'static str,
     s: StatusView,
+    f: people::FacesStatusView,
     events: Vec<EventView>,
 }
 
@@ -231,6 +235,7 @@ async fn dashboard(State(st): State<WebState>) -> WebResult<Html<String>> {
     render(DashboardPage {
         nav: "dashboard",
         s: status_view(&st.service)?,
+        f: people::faces_status(&st)?,
         events: events.iter().map(EventView::from).collect(),
     })
 }
@@ -322,8 +327,8 @@ pub struct Pager {
 }
 
 /// `page` is 0-based; `href(n)` builds the link for page n.
-fn pager<T>(p: &Page<T>, page: i64, href: impl Fn(i64) -> String) -> Pager {
-    let pages = ((p.total + PER_PAGE - 1) / PER_PAGE).max(1);
+fn pager<T>(p: &Page<T>, page: i64, per_page: i64, href: impl Fn(i64) -> String) -> Pager {
+    let pages = ((p.total + per_page - 1) / per_page).max(1);
     Pager {
         page: page + 1,
         pages,
@@ -378,7 +383,7 @@ async fn history(
     )?;
     let failure_total = failures_page.total;
     if q.tab.as_deref() == Some("failures") {
-        let pg = pager(&failures_page, page, |n| {
+        let pg = pager(&failures_page, page, PER_PAGE, |n| {
             format!("/history?tab=failures&page={n}")
         });
         let failures = failures_page
@@ -409,7 +414,7 @@ async fn history(
         tiles: tagged.items.iter().map(|r| tile(r, t)).collect(),
         failures: Vec::new(),
         failure_total,
-        pager: pager(&tagged, page, |n| format!("/history?page={n}")),
+        pager: pager(&tagged, page, PER_PAGE, |n| format!("/history?page={n}")),
     })
 }
 
@@ -485,7 +490,7 @@ async fn search(
     render(SearchPage {
         nav: "search",
         tiles: results.items.iter().map(|r| tile(r, t)).collect(),
-        pager: pager(&results, page, |n| format!("{base}&page={n}")),
+        pager: pager(&results, page, PER_PAGE, |n| format!("{base}&page={n}")),
         statuses,
         q: query,
     })
@@ -502,6 +507,7 @@ pub struct Sources {
     pub max_attempts: &'static str,
     pub server_url: &'static str,
     pub quiet_hours: &'static str,
+    pub faces: &'static str,
 }
 
 #[derive(Template)]
@@ -559,6 +565,9 @@ async fn config_view(
             max_attempts: src(o.max_attempts.is_some()),
             server_url: src(o.server_url.is_some()),
             quiet_hours: src(o.quiet_hours.is_some()),
+            faces: src(o.faces_enabled.is_some()
+                || o.faces_auto_threshold.is_some()
+                || o.faces_suggest_threshold.is_some()),
         },
         local_time: jiff::Zoned::now().strftime("%a %H:%M %Z").to_string(),
         has_overrides: o != Overrides::default(),
@@ -632,6 +641,7 @@ struct PhotoPage {
     took: Option<String>,
     error: Option<String>,
     description: Option<String>,
+    has_faces: bool,
     events: Vec<EventView>,
     groups: Vec<ChipGroup>,
     rejected: Vec<String>,
@@ -654,6 +664,10 @@ fn groups(row: &FileRow) -> Vec<ChipGroup> {
         ChipGroup {
             label: "From the model",
             chips: pick(&["ai"]),
+        },
+        ChipGroup {
+            label: "People",
+            chips: pick(&["face"]),
         },
         ChipGroup {
             label: "Added by you",
@@ -711,6 +725,7 @@ async fn photo(State(st): State<WebState>, Path(id): Path<i64>) -> WebResult<Res
             .map(|ms| format!("{:.1} s", ms as f64 / 1000.0)),
         error: f.last_error.clone(),
         description: f.description.clone(),
+        has_faces: !st.service.index.faces_in(id)?.is_empty(),
         events: events.iter().map(EventView::from).collect(),
         groups: groups(&f),
         rejected: rejected(&st, &f.path).await,
@@ -725,21 +740,35 @@ struct KeywordForm {
     keyword: String,
 }
 
+/// The keyword card; `None` if there's no such photo.
+async fn keywords_html(
+    st: &WebState,
+    id: i64,
+    kw_error: Option<String>,
+) -> WebResult<Option<String>> {
+    let Some(f) = st.service.index.file(id)? else {
+        return Ok(None);
+    };
+    let card = KeywordsFragment {
+        id,
+        groups: groups(&f),
+        rejected: rejected(st, &f.path).await,
+        kw_error,
+    };
+    Ok(Some(card.render()?))
+}
+
+/// The keyword card, and the faces along with it: taking out a name changes both.
 async fn keywords_fragment(
     st: &WebState,
     id: i64,
     kw_error: Option<String>,
 ) -> WebResult<Response> {
-    let Some(f) = st.service.index.file(id)? else {
+    let Some(card) = keywords_html(st, id, kw_error).await? else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
-    Ok(render(KeywordsFragment {
-        id,
-        groups: groups(&f),
-        rejected: rejected(st, &f.path).await,
-        kw_error,
-    })?
-    .into_response())
+    let faces = people::photo_faces(st, id, None)?.unwrap_or_default();
+    Ok(Html(card + &faces).into_response())
 }
 
 /// Edits answer with the refreshed keyword card; a failed write shows its
@@ -806,16 +835,20 @@ async fn image_response(st: &WebState, kind: Kind, id: i64) -> WebResult<Respons
             .into_response()),
         Err(e) => {
             tracing::debug!(path = file.path, "no thumbnail: {e:#}");
-            Ok((
-                [
-                    (header::CONTENT_TYPE, "image/svg+xml"),
-                    (header::CACHE_CONTROL, "no-cache"),
-                ],
-                PLACEHOLDER_SVG,
-            )
-                .into_response())
+            Ok(placeholder())
         }
     }
+}
+
+fn placeholder() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "image/svg+xml"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        PLACEHOLDER_SVG,
+    )
+        .into_response()
 }
 
 // ---------- static assets ----------
@@ -857,6 +890,16 @@ async fn icon_32() -> impl IntoResponse {
             (header::CACHE_CONTROL, "public, max-age=86400"),
         ],
         include_bytes!("../../assets/icon-32.png").as_slice(),
+    )
+}
+
+async fn faces_js() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "text/javascript"),
+            (header::CACHE_CONTROL, "public, max-age=3600"),
+        ],
+        include_bytes!("../../assets/faces.js").as_slice(),
     )
 }
 

@@ -1,0 +1,21 @@
+{% if f.enabled %}
+<div class="card">
+  <div class="row">
+    <span><strong>Faces:</strong> looked at {{ f.scanned }} of {{ f.photos }} photos ({{ f.percent }}%), {{ f.faces }} faces found, {{ f.named }} named.</span>
+    {% if f.paused %}
+      <span class="muted">Paused, restarts included.</span>
+      <button class="primary" hx-post="/faces/resume" hx-target="#faces-status">Resume</button>
+    {% else if f.scanned < f.photos %}
+      <button hx-post="/faces/pause" hx-target="#faces-status">Pause</button>
+    {% endif %}
+    {% if f.to_review > 0 %}<a class="btn" href="/review">Review {{ f.to_review }} matches</a>{% endif %}
+  </div>
+  {% if f.to_write > 0 %}<div class="muted" style="margin-top:.4rem">Writing names into {{ f.to_write }} photos.</div>{% endif %}
+  {% if let Some(e) = f.error %}<div class="bad" style="margin-top:.4rem">{{ e }}</div>{% endif %}
+  {% if f.failed > 0 %}
+  <div style="margin-top:.6rem"><span class="bad">Names couldn't be written into {{ f.failed }} photos.</span>
+    <button hx-post="/faces/retry" hx-target="#faces-status">Try again</button>
+    <ul>{% for x in f.failures %}<li><a class="path" href="/photo/{{ x.file }}">{{ x.path }}</a> <span class="muted">{{ x.error }}</span></li>{% endfor %}</ul></div>
+  {% endif %}
+</div>
+{% endif %}

@@ -1,0 +1,31 @@
+<div id="boxes" hx-swap-oob="true">
+  {% for f in faces %}{% if !f.ignored %}
+  <label for="name-{{ f.id }}" class="facebox{% if f.suggested || f.name.is_none() %} unsure{% endif %}" style="left:{{ f.left }}%; top:{{ f.top }}%; width:{{ f.width }}%; height:{{ f.height }}%">{% if let Some(n) = f.name %}<span>{{ n }}{% if f.suggested %}?{% endif %}</span>{% endif %}</label>
+  {% endif %}{% endfor %}
+</div>
+<div id="faces" class="card" hx-swap-oob="true">
+  <h2 style="margin-top:0">People</h2>
+  {% if let Some(e) = error %}<p class="bad">{{ e }}</p>{% endif %}
+  <datalist id="names">{% for n in names %}<option value="{{ n }}"></option>{% endfor %}</datalist>
+  {% for f in faces %}
+  <div class="photo-face">
+    <img class="face-img" src="/face/{{ f.id }}" alt="face">
+    <div>
+      {% if f.ignored %}<span class="muted">Ignored</span>
+      {% else if let Some(n) = f.name %}
+        {% if f.suggested %}Is this <strong>{{ n }}</strong>?
+        {% else %}<strong>{{ n }}</strong>{% if f.auto %} <span class="muted">matched automatically</span>{% endif %}{% endif %}
+      {% else %}<span class="muted">No name</span>{% endif %}
+      <form class="row" hx-post="/photo/{{ id }}/faces/name" hx-swap="none">
+        <input type="hidden" name="face" value="{{ f.id }}">
+        {% if f.suggested || f.auto %}<button type="submit" class="primary" hx-post="/photo/{{ id }}/faces/confirm" formnovalidate>Yes</button>{% endif %}
+        {% if !f.ignored && f.name.is_some() %}<button type="submit" hx-post="/photo/{{ id }}/faces/reject" formnovalidate>Not them</button>{% endif %}
+        <input type="text" id="name-{{ f.id }}" name="name" list="names" placeholder="{% if f.name.is_some() %}Somebody else{% else %}Name{% endif %}" autocomplete="off" required aria-label="Name for this face">
+        <button type="submit">Name</button>
+        {% if f.ignored %}<button type="submit" hx-post="/photo/{{ id }}/faces/restore" formnovalidate>Put back</button>
+        {% else %}<button type="submit" hx-post="/photo/{{ id }}/faces/ignore" formnovalidate title="A stranger, or not a face">Ignore</button>{% endif %}
+      </form>
+    </div>
+  </div>
+  {% endfor %}
+</div>

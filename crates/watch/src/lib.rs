@@ -7,6 +7,7 @@ pub mod feed;
 pub mod ignore;
 pub mod index;
 pub mod media;
+pub mod people;
 pub mod pipeline;
 pub mod quiet;
 pub mod regions;

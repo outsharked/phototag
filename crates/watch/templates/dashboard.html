@@ -5,6 +5,7 @@
 <div id="status" hx-get="/fragments/status" hx-trigger="every 5s" hx-swap="innerHTML">
 {% include "status.html" %}
 </div>
+<div id="faces-status" hx-get="/fragments/faces" hx-trigger="every 5s">{% include "faces_status.html" %}</div>
 <h2>Recent activity</h2>
 <div class="card">
 {% if events.is_empty() %}<p class="muted">Nothing yet.</p>{% else %}

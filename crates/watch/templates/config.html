@@ -42,6 +42,15 @@
         <div class="muted">No new tagging in these times, so the GPU stays quiet. One per line: days, then a time range, e.g. <code>Mon-Fri 09:00-18:00</code>, <code>Sat,Sun 10:00-12:00</code>, <code>daily 23:00-07:00</code> (an end before the start runs past midnight). Days can also be <code>weekdays</code> or <code>weekends</code>. The service's clock: {{ local_time }}.</div></td>
     </tr>
     <tr>
+      <th>People<div class="muted">{{ src.faces }}</div></th>
+      <td><label><input type="checkbox" name="faces_enabled" {% if form.faces_enabled.is_some() %}checked{% endif %}> Find faces, recognise people you've named, and write their names into the photos</label>
+        <div class="row" style="margin-top:.5rem">
+          <label>Name without asking from <input type="text" inputmode="decimal" name="faces_auto_threshold" value="{{ form.faces_auto_threshold }}" style="width:5rem"></label>
+          <label>Suggest from <input type="text" inputmode="decimal" name="faces_suggest_threshold" value="{{ form.faces_suggest_threshold }}" style="width:5rem"></label>
+        </div>
+        <div class="muted">How alike two faces must be, from 0 to 1. Higher means fewer mistakes and more to name by hand. Names already given stay.</div></td>
+    </tr>
+    <tr>
       <th>phototag-server URL<div class="muted">{{ src.server_url }}</div></th>
       <td><input type="text" name="server_url" value="{{ form.server_url }}" style="width:100%"></td>
     </tr>

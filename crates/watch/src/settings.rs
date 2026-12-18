@@ -33,6 +33,12 @@ pub struct Overrides {
     pub server_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet_hours: Option<Vec<QuietWindow>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub faces_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub faces_auto_threshold: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub faces_suggest_threshold: Option<f32>,
 }
 
 impl Overrides {
@@ -78,6 +84,15 @@ impl Overrides {
         if let Some(q) = &self.quiet_hours {
             s.quiet_hours = q.clone();
         }
+        if let Some(e) = self.faces_enabled {
+            s.faces.enabled = e;
+        }
+        if let Some(t) = self.faces_auto_threshold {
+            s.faces.auto_threshold = t;
+        }
+        if let Some(t) = self.faces_suggest_threshold {
+            s.faces.suggest_threshold = t;
+        }
         s
     }
 
@@ -98,6 +113,12 @@ impl Overrides {
             max_attempts: differs(&base.max_attempts, &wanted.max_attempts),
             server_url: differs(&base.server_url, &wanted.server_url),
             quiet_hours: differs(&base.quiet_hours, &wanted.quiet_hours),
+            faces_enabled: differs(&base.faces.enabled, &wanted.faces.enabled),
+            faces_auto_threshold: differs(&base.faces.auto_threshold, &wanted.faces.auto_threshold),
+            faces_suggest_threshold: differs(
+                &base.faces.suggest_threshold,
+                &wanted.faces.suggest_threshold,
+            ),
         }
     }
 }
@@ -121,6 +142,14 @@ pub struct SettingsForm {
     /// One window per line, e.g. `Mon-Fri 09:00-18:00`.
     #[serde(default)]
     pub quiet_hours: String,
+    /// A checkbox: absent when not ticked.
+    #[serde(default)]
+    pub faces_enabled: Option<String>,
+    /// Empty: as in the config file.
+    #[serde(default)]
+    pub faces_auto_threshold: String,
+    #[serde(default)]
+    pub faces_suggest_threshold: String,
 }
 
 impl SettingsForm {
@@ -144,6 +173,9 @@ impl SettingsForm {
                 .map(|w| w.to_string())
                 .collect::<Vec<_>>()
                 .join("\n"),
+            faces_enabled: s.faces.enabled.then(|| "on".to_string()),
+            faces_auto_threshold: s.faces.auto_threshold.to_string(),
+            faces_suggest_threshold: s.faces.suggest_threshold.to_string(),
         }
     }
 
@@ -244,6 +276,34 @@ impl SettingsForm {
         match crate::quiet::parse_lines(&self.quiet_hours) {
             Ok(q) => s.quiet_hours = q,
             Err(e) => errors.extend(e),
+        }
+
+        s.faces.enabled = self.faces_enabled.is_some();
+        for (typed, value) in [
+            (&self.faces_auto_threshold, &mut s.faces.auto_threshold),
+            (
+                &self.faces_suggest_threshold,
+                &mut s.faces.suggest_threshold,
+            ),
+        ] {
+            match typed.trim() {
+                "" => {}
+                t => match t.parse() {
+                    Ok(v) => *value = v,
+                    Err(_) => errors.push(format!("Faces: {t:?} isn't a number")),
+                },
+            }
+        }
+        let faces = &s.faces;
+        if !(0.0 < faces.suggest_threshold
+            && faces.suggest_threshold <= faces.auto_threshold
+            && faces.auto_threshold <= 1.0)
+        {
+            errors.push(
+                "Faces: the thresholds must be above 0 and at most 1, and the one for suggesting \
+                 no higher than the one for naming"
+                    .into(),
+            );
         }
 
         if errors.is_empty() {
@@ -361,6 +421,7 @@ mod tests {
             max_attempts: "x".into(),
             server_url: "tagger:8080".into(),
             quiet_hours: "Mon 09:00-18:00\nlunch".into(),
+            ..Default::default()
         };
         let errors = form.validate(&b).unwrap_err();
         let all = errors.join("\n");

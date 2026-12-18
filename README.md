@@ -146,7 +146,20 @@ keyword `Anna`, and `People/Anna` in the hierarchical keywords. Regions and
 names already in a photo are read too, and changes made to them in another
 program are followed.
 
-This is unfinished: there are no pages for naming people yet.
+In the UI, turn it on under Config, then go to **People**:
+
+- Name a group of look-alike faces, or open it first to untick strays. Pick
+  somebody known or type a new name.
+- **Review** asks about matches phototag isn't sure of, one at a time.
+- A person's page shows all their faces, to correct, rename or merge.
+- A photo's page shows the faces in it, each with its name.
+
+Every name given is matched against the faces still without one, so a few go
+a long way. The similarity needed to name or suggest is under Config too.
+
+Embeddings stay in the index, which is never sent anywhere. To get rid of
+them, turn faces off and delete the index: the rest of it is rebuilt from the
+photos, but faces marked as ignored are forgotten.
 
 ## Running `phototag-watch`
 Copy `phototag-watch.example.toml`, fill in real paths and your

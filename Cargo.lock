@@ -1597,7 +1597,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "phototag-common"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1605,7 +1605,7 @@ dependencies = [
 
 [[package]]
 name = "phototag-server"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1625,12 +1625,13 @@ dependencies = [
 
 [[package]]
 name = "phototag-watch"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "askama",
  "axum",
  "clap",
+ "form_urlencoded",
  "ignore",
  "image",
  "jiff",

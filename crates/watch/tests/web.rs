@@ -4,11 +4,12 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use helpers::spawn_mock_phototag_server;
+use helpers::{spawn_mock_phototag_server, spawn_phototag_server};
 use phototag_watch::config::{RootConfig, WatchSettings};
 use phototag_watch::exif::ExifTool;
 use phototag_watch::index::Index;
-use phototag_watch::service::{RuntimeSettings, Service};
+use phototag_watch::people::FaceList;
+use phototag_watch::service::{FaceWork, NameWork, RuntimeSettings, Service};
 use phototag_watch::web::{router, WebState};
 
 pub struct Ui {
@@ -600,4 +601,297 @@ async fn config_page_shows_server_info() {
     let (_, page) = ui.get("/config").await;
     assert!(page.contains("<code>test-model</code>"), "{page}");
     assert!(page.contains("1280 px"));
+}
+
+/// The UI over two photos of the same three people, one of them mirrored, with their faces found.
+async fn faces_ui() -> Ui {
+    let ui = ui_with_server(0, spawn_phototag_server("http://127.0.0.1:9".into()).await).await;
+    let photo = include_bytes!("../../server/tests/data/three-faces.jpg");
+    std::fs::write(ui._dir.path().join("a.jpg"), photo).unwrap();
+    let mirrored = image::load_from_memory(photo).unwrap().fliph();
+    mirrored.save(ui._dir.path().join("b.jpg")).unwrap();
+    let mut s = ui.service.settings();
+    s.faces.enabled = true;
+    ui.service.save_settings(s).unwrap();
+    ui.service.scan_all().await.unwrap();
+    while ui.service.find_faces_in_one().await.unwrap() != FaceWork::Idle {}
+    ui
+}
+
+async fn write_names(ui: &Ui) {
+    while ui.service.write_names_to_one().await.unwrap() != NameWork::Idle {}
+}
+
+/// The id of a photo, and its faces from left to right.
+fn photo_with_faces(ui: &Ui, name: &str) -> (i64, Vec<i64>) {
+    let files = ui.service.index.search("", None, 0, 10).unwrap().items;
+    let id = files.iter().find(|f| f.path.ends_with(name)).unwrap().id;
+    let faces = ui.service.index.faces_in(id).unwrap();
+    (id, faces.iter().map(|f| f.id).collect())
+}
+
+fn person_id(ui: &Ui, name: &str) -> i64 {
+    let people = ui.service.index.people().unwrap();
+    people.iter().find(|p| p.name == name).unwrap().id
+}
+
+#[tokio::test]
+async fn a_group_is_named_from_the_people_page() {
+    let ui = faces_ui().await;
+    let (status, body) = ui.get("/people").await;
+    assert_eq!(status, 200);
+    assert!(body.contains("Who are they? (3 groups)"), "{body}");
+    let (_, a) = photo_with_faces(&ui, "a.jpg");
+    let (_, b) = photo_with_faces(&ui, "b.jpg");
+
+    // Open the group of the person on the left, and name both faces.
+    let group = ui.service.index.face(a[0]).unwrap().unwrap().group.unwrap();
+    let path = format!("/people/group/{group}");
+    let (status, body) = ui.get(&path).await;
+    assert_eq!(status, 200);
+    assert_eq!(body.matches(" checked>").count(), 2, "{body}");
+    let (one, two) = (a[0].to_string(), b[2].to_string());
+    let form = [
+        ("face", &*one),
+        ("face", &*two),
+        ("name", "Anna"),
+        ("back", &path),
+    ];
+    let (status, body) = ui.post("/faces/name", &form).await;
+    // Its group is gone, so that ends up on the People page.
+    assert_eq!(status, 200);
+    assert!(body.contains("<strong>Anna</strong>"), "{body}");
+    assert!(body.contains("Who are they? (2 groups)"));
+    assert!(
+        body.contains(r#"<option value="Anna">"#),
+        "offered for the next one"
+    );
+
+    write_names(&ui).await;
+    assert_eq!(
+        ui.service.index.search("anna", None, 0, 9).unwrap().total,
+        2
+    );
+    let (status, body) = ui.get(&format!("/people/{}", person_id(&ui, "Anna"))).await;
+    assert_eq!(status, 200);
+    assert_eq!(body.matches(r#"name="face""#).count(), 2);
+
+    // The picture of a face, and nothing for a face that isn't there.
+    let r = ui
+        .http
+        .get(format!("{}/face/{one}", ui.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.headers()["content-type"], "image/jpeg");
+    let img = image::load_from_memory(&r.bytes().await.unwrap()).unwrap();
+    assert!(img.width() == img.height() && img.width() > 50);
+    assert_eq!(ui.get("/face/9999").await.0, 404);
+}
+
+#[tokio::test]
+async fn bad_requests_change_nothing() {
+    let ui = faces_ui().await;
+    let (_, a) = photo_with_faces(&ui, "a.jpg");
+    let id = a[0].to_string();
+    for form in [
+        vec![("face", &*id), ("name", "Anna, Beth")],
+        vec![("face", &*id), ("name", " ")],
+        vec![("name", "Anna")],
+        vec![("face", "9999"), ("name", "Anna")],
+    ] {
+        let (status, body) = ui.post("/faces/name", &form).await;
+        assert_eq!(status, 400, "{form:?}");
+        assert!(body.contains("Nothing was changed"), "{body}");
+    }
+    assert_eq!(ui.post("/faces/eat", &[("face", &id)]).await.0, 404);
+    assert!(ui.service.index.people().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn matches_are_reviewed_one_by_one() {
+    let ui = faces_ui().await;
+    // So that the other photo's faces are suggestions.
+    let mut s = ui.service.settings();
+    s.faces.auto_threshold = 1.0;
+    ui.service.save_settings(s).unwrap();
+    let (_, a) = photo_with_faces(&ui, "a.jpg");
+    let (_, b) = photo_with_faces(&ui, "b.jpg");
+    for (face, name) in a.iter().zip(["Anna", "Beth", "Carl"]) {
+        let form = [("face", &*face.to_string()), ("name", name)];
+        assert_eq!(ui.post("/faces/name", &form).await.0, 200);
+    }
+    let (_, body) = ui.get("/review").await;
+    assert!(
+        body.contains("Is this Anna?") && body.contains("(3 left)"),
+        "{body}"
+    );
+    assert!(body.contains(&format!("/face/{}", a[0])), "with an example");
+
+    // Skipping goes on to the next; yes, then no.
+    let anna = person_id(&ui, "Anna");
+    let after = format!("/review?after={anna}-{}", b[2]);
+    assert!(body.contains(&format!(r#"href="{after}""#)), "{body}");
+    assert!(ui.get(&after).await.1.contains("Is this Beth?"));
+    let yes = b[2].to_string();
+    let (_, body) = ui
+        .post("/faces/confirm", &[("face", &yes), ("back", &after)])
+        .await;
+    assert!(
+        body.contains("Is this Beth?") && body.contains("(2 left)"),
+        "{body}"
+    );
+    let no = b[1].to_string();
+    let (_, body) = ui
+        .post("/faces/reject", &[("face", &no), ("back", "/review")])
+        .await;
+    assert!(
+        body.contains("Is this Carl?") && body.contains("(1 left)"),
+        "{body}"
+    );
+
+    let face = |id| ui.service.index.face(id).unwrap().unwrap();
+    assert_eq!(face(b[2]).person.as_deref(), Some("Anna"));
+    assert_eq!(face(b[1]).person, None);
+    let (_, body) = ui.get(&format!("/people/{}", person_id(&ui, "Carl"))).await;
+    assert!(body.contains("Is this Carl?"), "{body}");
+}
+
+#[tokio::test]
+async fn a_rename_reaches_the_photos_and_a_merge_is_asked_about() {
+    let ui = faces_ui().await;
+    let (id, a) = photo_with_faces(&ui, "a.jpg");
+    for (face, name) in a.iter().zip(["Ana", "Beth"]) {
+        ui.service.index.name_faces(&[*face], name).unwrap();
+    }
+    ui.service.faces_changed().await;
+    write_names(&ui).await;
+    let keywords = || -> Vec<String> {
+        let file = ui.service.index.file(id).unwrap().unwrap();
+        file.keywords.into_iter().map(|k| k.keyword).collect()
+    };
+    assert_eq!(keywords(), ["Ana", "Beth"]);
+
+    let path = format!("/people/{}/rename", person_id(&ui, "Ana"));
+    let (_, body) = ui.post(&path, &[("name", "Anna")]).await;
+    assert!(body.contains("<h1>Anna"), "{body}");
+    write_names(&ui).await;
+    assert_eq!(keywords(), ["Beth", "Anna"]);
+
+    let (_, body) = ui.post(&path, &[("name", "beth")]).await;
+    assert!(body.contains("already somebody called beth"), "{body}");
+    assert_eq!(ui.service.index.people().unwrap().len(), 2);
+    let (_, body) = ui.post(&path, &[("name", "beth"), ("merge", "yes")]).await;
+    assert!(body.contains("<h1>Beth"), "{body}");
+    write_names(&ui).await;
+    assert_eq!(keywords(), ["Beth"]);
+    let file = ui._dir.path().join("a.jpg");
+    let on_disk = ui.service.read_file_keywords(&file);
+    assert_eq!(on_disk.await.unwrap(), ["Beth"]);
+}
+
+#[tokio::test]
+async fn faces_are_named_on_the_photo_page() {
+    let ui = faces_ui().await;
+    let (id, a) = photo_with_faces(&ui, "a.jpg");
+    let (_, b) = photo_with_faces(&ui, "b.jpg");
+    assert!(ui
+        .get(&format!("/photo/{id}"))
+        .await
+        .1
+        .contains(&format!("/photo/{id}/faces")));
+    let (_, body) = ui.get(&format!("/photo/{id}/faces")).await;
+    assert_eq!(
+        body.matches(r#"class="facebox unsure""#).count(),
+        3,
+        "{body}"
+    );
+
+    let face = a[0].to_string();
+    let act = |what: &str| format!("/photo/{id}/faces/{what}");
+    let (_, body) = ui
+        .post(&act("name"), &[("face", &face), ("name", "Anna")])
+        .await;
+    assert!(body.contains("<strong>Anna</strong>"), "{body}");
+    assert!(
+        body.contains(r#"<span class="chip face">"#),
+        "a keyword already"
+    );
+    let file = ui._dir.path().join("a.jpg");
+    assert_eq!(
+        ui.service.read_file_keywords(&file).await.unwrap(),
+        ["Anna"]
+    );
+
+    let (_, body) = ui
+        .post(&act("name"), &[("face", &face), ("name", "a/b")])
+        .await;
+    assert!(body.contains("Nothing was changed"), "{body}");
+    let elsewhere = b[0].to_string();
+    let wrong = ui.post(&act("ignore"), &[("face", &elsewhere)]).await;
+    assert_eq!(wrong.0, 404, "a face of another photo");
+
+    // Taking out the keyword takes the name off the face too, and it isn't matched again.
+    let (_, body) = ui
+        .post(&format!("/photo/{id}/remove"), &[("keyword", "anna")])
+        .await;
+    assert!(!body.contains("<strong>Anna</strong>"), "{body}");
+    assert_eq!(ui.service.index.face(a[0]).unwrap().unwrap().person, None);
+    let left = ui.service.read_file_keywords(&file).await.unwrap();
+    assert_eq!(left, ["phototag:rejected:people/anna"]);
+
+    // Ignored, and put back.
+    let (_, body) = ui.post(&act("ignore"), &[("face", &face)]).await;
+    assert!(body.contains("Ignored") && body.matches(r#"class="facebox"#).count() == 2);
+    assert_eq!(
+        ui.service
+            .index
+            .face_list(FaceList::Ignored, 0, 9)
+            .unwrap()
+            .total,
+        1
+    );
+    assert_eq!(ui.get("/people/ignored").await.0, 200);
+    ui.post("/faces/restore", &[("face", &face)]).await;
+    assert_eq!(
+        ui.service
+            .index
+            .face_list(FaceList::Ignored, 0, 9)
+            .unwrap()
+            .total,
+        0
+    );
+}
+
+#[tokio::test]
+async fn faces_are_turned_on_and_paused_from_the_ui() {
+    let ui = ui(1).await;
+    let (_, body) = ui.get("/people").await;
+    assert!(body.contains("It's off."), "{body}");
+    assert!(!ui.get("/").await.1.contains("Faces:"));
+    let roots = format!("pictures = {}", ui._dir.path().display());
+    let mut form = config_form(&roots, "http://tagger:8080");
+    form.extend([
+        ("faces_enabled", "on"),
+        ("faces_auto_threshold", "0.3"),
+        ("faces_suggest_threshold", "0.4"),
+    ]);
+    let (_, body) = ui.post("/config", &form).await;
+    assert!(
+        body.contains("Not saved") && body.contains("Faces: the thresholds"),
+        "{body}"
+    );
+    form.retain(|f| f.0 != "faces_auto_threshold");
+    form.push(("faces_auto_threshold", "0.6"));
+    ui.post("/config", &form).await;
+    let faces = ui.service.settings().faces;
+    assert!(faces.enabled);
+    assert_eq!((faces.auto_threshold, faces.suggest_threshold), (0.6, 0.4));
+
+    assert!(ui.get("/").await.1.contains("looked at 0 of 1 photos"));
+    let (_, body) = ui.post("/faces/pause", &[]).await;
+    assert!(body.contains("Resume"), "{body}");
+    assert!(ui.service.faces_state().0);
+    ui.post("/faces/resume", &[]).await;
+    assert!(!ui.service.faces_state().0);
 }

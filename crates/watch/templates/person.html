@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% import "face_macros.html" as m %}
+{% block title %}{{ name }}{% endblock %}
+{% block content %}
+<p><a href="/people">← People</a></p>
+<h1>{{ name }} <span class="muted">({{ total }})</span></h1>
+{% call m::names(names) %}{% endcall %}
+{% if let Some(e) = error %}<div class="card bad">{{ e }}</div>{% endif %}
+{% if let Some(t) = taken %}
+<form class="card" method="post" action="/people/{{ id }}/rename">
+  <p style="margin-top:0">There's already somebody called {{ t }}. Are they the same person? This can't be undone.</p>
+  <input type="hidden" name="name" value="{{ t }}"><input type="hidden" name="merge" value="yes">
+  <div class="row"><button class="primary" type="submit">Yes, merge {{ name }} into {{ t }}</button> <a class="btn" href="/people/{{ id }}">No</a></div>
+</form>
+{% endif %}
+<form class="card row" method="post" action="/people/{{ id }}/rename">
+  <input type="text" name="name" value="{{ name }}" required aria-label="Name" autocomplete="off">
+  <button type="submit">Rename</button>
+  <span class="muted">in {% if total == 1 %}the photo{% else %}all the photos{% endif %} too</span>
+  <a href="/search?q={{ search }}">Photos with this keyword</a>
+</form>
+{% if !suggested.is_empty() %}
+<form class="card faces" method="post" action="/faces/confirm">
+  <h2 style="margin-top:0">Is this {{ name }}? <span class="muted">({{ suggested_total }})</span></h2>
+  <p class="muted">The likeliest first. <a href="/review">Review them one by one</a> to see who they're compared with.</p>
+  <input type="hidden" name="back" value="{{ back }}">
+  {% call m::grid(suggested, false) %}{% endcall %}
+  <div class="row bar-actions">
+    <button class="primary" type="submit" data-needs-faces>Ticked are {{ name }}</button>
+    <button type="submit" formaction="/faces/reject" data-needs-faces>Ticked are not</button>
+    {% call m::ticks() %}{% endcall %}
+  </div>
+</form>
+{% endif %}
+{% if !faces.is_empty() %}
+<form class="card faces" method="post" action="/faces/name">
+  <p class="muted" style="margin-top:0">Tick any that are wrong. Faces marked “auto” were matched by phototag.</p>
+  <input type="hidden" name="back" value="{{ back }}">
+  {% call m::grid(faces, false) %}{% endcall %}
+  <div class="row bar-actions">
+    <button type="submit" formaction="/faces/reject" formnovalidate data-needs-faces>Not {{ name }}</button>
+    <input type="text" name="name" list="names" placeholder="Somebody else" autocomplete="off" required aria-label="Other name">
+    <button type="submit" data-needs-faces>Name ticked</button>
+    <button type="submit" formaction="/faces/ignore" formnovalidate data-needs-faces title="Not a face">Ignore</button>
+    {% call m::ticks() %}{% endcall %}
+  </div>
+</form>
+{% endif %}
+{% include "pager.html" %}
+<script src="/assets/faces.js" defer></script>
+{% endblock %}

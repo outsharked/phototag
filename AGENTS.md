@@ -32,7 +32,8 @@ a person are examples to match against, never automatic matches. The same worker
 writes names into the files (`regions.rs` plans the edit): `faces.written_name`
 is what the file has, and any face whose name differs is written. Region
 positions in files are relative to the image as stored, everywhere else to the
-photo the right way up. Not built yet: the pages to name people. See
+photo the right way up. The pages are in `web/people.rs`, their queries in
+`people.rs`; after changing who a face is, call `Service::faces_changed`. See
 `docs/specs/2026-12-18-face-recognition-design.md`.
 
 `--serve` also transcribes video and audio (`media.rs`, `[watch]

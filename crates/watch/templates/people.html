@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% import "face_macros.html" as m %}
+{% block title %}People{% endblock %}
+{% block content %}
+<h1>People</h1>
+{% call m::names(names) %}{% endcall %}
+{% if !f.enabled %}
+<div class="card">
+  <p style="margin-top:0">phototag can find the faces in your photos, and recognise people once you've named them. Their names go into the photos as keywords and face regions, which other programs can read.</p>
+  <p>Looking through a library takes up to a second or so per photo. What's kept to compare faces stays in phototag's index.</p>
+  <p style="margin-bottom:0">It's off. Turn it on under <a href="/config">Config</a>.</p>
+</div>
+{% endif %}
+<div id="faces-status" hx-get="/fragments/faces" hx-trigger="every 5s">{% include "faces_status.html" %}</div>
+{% if !people.is_empty() %}
+<div class="people">
+  {% for p in people %}
+  <a href="/people/{{ p.id }}">
+    {% if let Some(c) = p.cover %}<img class="face-img" src="/face/{{ c }}" loading="lazy" alt="">{% else %}<div class="face-img"></div>{% endif %}
+    <div><strong>{{ p.name }}</strong></div>
+    <div class="muted">{{ p.faces }} {% if p.faces == 1 %}face{% else %}faces{% endif %}{% if p.suggested > 0 %}, {{ p.suggested }} to check{% endif %}</div>
+  </a>
+  {% endfor %}
+</div>
+{% endif %}
+{% if !groups.is_empty() %}
+<h2 id="groups">Who are they? ({{ group_total }} {% if group_total == 1 %}group{% else %}groups{% endif %})</h2>
+<p class="muted">Faces that look alike, largest group first. If a group has more than one person in it, open it to name them separately.</p>
+{% for g in groups %}
+<form class="card" method="post" action="/faces/name">
+  <input type="hidden" name="face" value="{{ g.ids }}">
+  <input type="hidden" name="back" value="{{ back }}#groups">
+  <div class="row"><strong>{{ g.n }} faces</strong> <a href="/people/group/{{ g.id }}">Open</a></div>
+  <a class="strip" href="/people/group/{{ g.id }}">{% for s in g.sample %}<img src="/face/{{ s }}" loading="lazy" alt="face">{% endfor %}</a>
+  <div class="row">
+    <input type="text" name="name" list="names" placeholder="Name" autocomplete="off" required aria-label="Name for this group">
+    <button class="primary" type="submit">Name all {{ g.n }}</button>
+    <button type="submit" formaction="/faces/ignore" formnovalidate title="Strangers, or not faces at all">Ignore</button>
+  </div>
+</form>
+{% endfor %}
+{% include "pager.html" %}
+{% endif %}
+<p class="muted">
+  {% if singles > 0 %}<a href="/people/single">{{ singles }} faces like no other</a>{% endif %}
+  {% if singles > 0 && ignored > 0 %}·{% endif %}
+  {% if ignored > 0 %}<a href="/people/ignored">{{ ignored }} ignored</a>{% endif %}
+</p>
+{% endblock %}

@@ -4,10 +4,14 @@
 <h1 class="path">{{ path }}</h1>
 <div style="display:grid; grid-template-columns:minmax(0,3fr) minmax(280px,2fr); gap:1.2rem; align-items:start">
   <div class="card" style="padding:.5rem">
-    <a href="/preview/{{ id }}"><img src="/preview/{{ id }}" alt="{{ name }}" style="width:100%; display:block; border-radius:4px"></a>
+    <div class="photo-frame">
+      <a href="/preview/{{ id }}"><img src="/preview/{{ id }}" alt="{{ name }}" style="width:100%; display:block; border-radius:4px"></a>
+      <div id="boxes"></div>
+    </div>
   </div>
   <div>
     {% if let Some(d) = description %}<div class="card"><p style="margin:0">{{ d }}</p></div>{% endif %}
+    {% if has_faces %}<div id="faces" class="card" hx-get="/photo/{{ id }}/faces" hx-trigger="load" hx-swap="none"><span class="muted">People…</span></div>{% endif %}
     <div id="kw">{% include "keywords.html" %}</div>
     <div class="card">
       <table>

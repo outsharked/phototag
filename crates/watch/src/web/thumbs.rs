@@ -59,6 +59,41 @@ impl Thumbnailer {
             .join(format!("{id}-{mtime}-{size}.jpg"))
     }
 
+    /// By its place, not the file's time and size: those change whenever a name is written.
+    fn face_path(&self, (id, place): Face) -> PathBuf {
+        let [x, y, w, h] = place.map(|v| (v * 10_000.0) as i32);
+        self.cache_dir
+            .join("face")
+            .join(format!("{id}-{x}-{y}-{w}-{h}.jpg"))
+    }
+
+    /// A picture of a face. `all` are the faces in that photo: their pictures are made together,
+    /// as reading the photo is what takes the time.
+    pub async fn face(&self, face: Face, all: Vec<Face>, source: &Path) -> Result<Vec<u8>> {
+        let cached = self.face_path(face);
+        if let Ok(bytes) = tokio::fs::read(&cached).await {
+            return Ok(bytes);
+        }
+        let _permit = self.permits.acquire().await?;
+        if let Ok(bytes) = tokio::fs::read(&cached).await {
+            return Ok(bytes);
+        }
+        let source = source.to_path_buf();
+        let paths: Vec<PathBuf> = all.iter().map(|f| self.face_path(*f)).collect();
+        tokio::task::spawn_blocking(move || {
+            let pictures = crop_faces(&source, &all)?;
+            let mut wanted = None;
+            for ((f, path), bytes) in all.iter().zip(&paths).zip(pictures) {
+                store(path, f.0, &bytes)?;
+                if f.0 == face.0 {
+                    wanted = Some(bytes);
+                }
+            }
+            wanted.context("the face is gone")
+        })
+        .await?
+    }
+
     /// The cached JPEG for `source`, generating it first if needed.
     pub async fn get(
         &self,
@@ -109,6 +144,35 @@ fn render(source: &Path, kind: Kind) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     JpegEncoder::new_with_quality(&mut out, kind.quality()).encode_image(&img.to_rgb8())?;
     Ok(out)
+}
+
+/// A face in a photo: its id, and its place in fractions of the photo the right way up.
+pub type Face = (i64, [f32; 4]);
+
+/// Side of a picture of a face, in pixels.
+const FACE_EDGE: u32 = 256;
+/// How much wider than the face's box the picture is.
+const FACE_MARGIN: f32 = 1.5;
+
+/// Cuts out faces, each with a little of what's around it.
+fn crop_faces(source: &Path, faces: &[Face]) -> Result<Vec<Vec<u8>>> {
+    let (mut img, orientation) = decode_image(source)?;
+    img.apply_orientation(orientation);
+    let (width, height) = (img.width() as f32, img.height() as f32);
+    let crop = |(_, [x, y, w, h]): &Face| {
+        let side = ((w * width).max(h * height) * FACE_MARGIN).clamp(1.0, width.min(height));
+        let left = ((x + w / 2.0) * width - side / 2.0).clamp(0.0, width - side);
+        let top = ((y + h / 2.0) * height - side / 2.0).clamp(0.0, height - side);
+        let face = img.crop_imm(left as u32, top as u32, side as u32, side as u32);
+        let face = match face.width() > FACE_EDGE {
+            true => face.thumbnail(FACE_EDGE, FACE_EDGE),
+            false => face,
+        };
+        let mut out = Vec::new();
+        JpegEncoder::new_with_quality(&mut out, 85).encode_image(&face.to_rgb8())?;
+        Ok(out)
+    };
+    faces.iter().map(crop).collect()
 }
 
 /// Decodes a photo; fails fast, without reading the file, when the header isn't an image's.
