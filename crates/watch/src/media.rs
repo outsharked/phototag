@@ -9,6 +9,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
@@ -116,7 +117,9 @@ pub async fn extract_wav(path: &Path, tmp_dir: &Path) -> Result<Vec<u8>> {
     tokio::fs::create_dir_all(tmp_dir)
         .await
         .with_context(|| format!("creating {}", tmp_dir.display()))?;
-    let tmp = tmp_dir.join(format!("audio-{}.wav", std::process::id()));
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let tmp = tmp_dir.join(format!("audio-{}-{n}.wav", std::process::id()));
     let out = Command::new("ffmpeg")
         .args(["-nostdin", "-v", "error", "-y", "-i"])
         .arg(path)
