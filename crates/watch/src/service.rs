@@ -56,6 +56,8 @@ pub struct Status {
     pub paused: bool,
     /// In quiet hours: when they end ("18:00", "Mon 09:00").
     pub quiet_until: Option<String>,
+    /// Quiet hours overridden with "Run now": when the override ends.
+    pub quiet_override_until: Option<String>,
     pub current: Option<CurrentFile>,
     pub tagged_last_hour: i64,
     /// Tagging rate over the last hour's tags, per hour; `None` until there are enough to tell.
@@ -79,6 +81,8 @@ pub fn per_hour(count: i64, first: i64, now: i64) -> Option<i64> {
 #[derive(Debug, Default)]
 struct WorkerState {
     paused: bool,
+    /// "Run now" during quiet hours: tagging goes on until this local time.
+    quiet_override: Option<jiff::civil::DateTime>,
     current: Option<CurrentFile>,
     last_error: Option<String>,
     scan: ScanState,
@@ -94,6 +98,11 @@ pub struct ScanSummary {
 
 /// The index setting that keeps a pause across restarts.
 const PAUSED_KEY: &str = "paused";
+/// The index setting that keeps a quiet-hours override ("Run now") across restarts: its end, as a
+/// local date-time.
+const QUIET_OVERRIDE_KEY: &str = "quiet_override_until";
+/// How long "Run now" lasts when quiet hours never end (every minute of the week is quiet).
+const ALWAYS_QUIET_OVERRIDE_HOURS: i64 = 24;
 
 /// Index markers for transcribed media (video or audio): it has a subtitle sidecar, or whisper heard no speech.
 pub const MARKER_SUBTITLES: &str = "subtitles";
@@ -153,6 +162,10 @@ impl Service {
                 index.get_setting(PAUSED_KEY),
                 Ok(Some(serde_json::Value::Bool(true)))
             );
+        let quiet_override = match index.get_setting(QUIET_OVERRIDE_KEY) {
+            Ok(Some(serde_json::Value::String(s))) => s.parse().ok(),
+            _ => None,
+        };
         Arc::new(Service {
             index,
             exif,
@@ -160,6 +173,7 @@ impl Service {
             settings: Mutex::new(effective),
             state: Mutex::new(WorkerState {
                 paused,
+                quiet_override,
                 ..Default::default()
             }),
             wake_worker: Notify::new(),
@@ -215,12 +229,15 @@ impl Service {
         let t = now();
         let (tagged_last_hour, first) = self.index.events_window("tagged", t - 3600)?;
         let tagged_per_hour = first.and_then(|f| per_hour(tagged_last_hour, f, t));
-        let quiet_until = self.quiet_state(jiff::Zoned::now().datetime());
+        let at = jiff::Zoned::now().datetime();
+        let quiet_until = self.quiet_state(at);
+        let quiet_override_until = self.quiet_override_at(at);
         let st = self.state();
         Ok(Status {
             counts,
             paused: st.paused,
             quiet_until,
+            quiet_override_until,
             current: st.current.clone(),
             tagged_last_hour,
             tagged_per_hour,
@@ -256,6 +273,51 @@ impl Service {
         }
         let _ = self.index.log_event(None, "resumed", None);
         self.wake_worker.notify_one();
+    }
+
+    /// "Run now": tag through the quiet hours in effect at local time `at`, until they end (so the
+    /// next quiet hours apply as usual). Kept across restarts. Does nothing outside quiet hours.
+    pub fn override_quiet(&self, at: jiff::civil::DateTime) {
+        let windows = self.settings().quiet_hours;
+        if !crate::quiet::is_quiet(&windows, at) {
+            return;
+        }
+        let until = crate::quiet::quiet_until(&windows, at).unwrap_or_else(|| {
+            at.checked_add(jiff::Span::new().hours(ALWAYS_QUIET_OVERRIDE_HOURS))
+                .unwrap_or(at)
+        });
+        self.state().quiet_override = Some(until);
+        if let Err(e) = self.index.set_setting(
+            QUIET_OVERRIDE_KEY,
+            &serde_json::Value::String(until.to_string()),
+        ) {
+            tracing::warn!("the quiet-hours override won't survive a restart: {e:#}");
+        }
+        let _ = self.index.log_event(None, "quiet hours overridden", None);
+        self.wake_worker.notify_one();
+    }
+
+    /// Ends a "Run now" override early: quiet hours apply again.
+    pub fn end_quiet_override(&self) {
+        self.state().quiet_override = None;
+        if let Err(e) = self.index.delete_setting(QUIET_OVERRIDE_KEY) {
+            tracing::warn!("a restart may bring the quiet-hours override back: {e:#}");
+        }
+        let _ = self
+            .index
+            .log_event(None, "quiet hours override ended", None);
+    }
+
+    /// A "Run now" override in effect at local time `at`: when it ends, as shown on the dashboard.
+    /// One that has run out is forgotten.
+    pub fn quiet_override_at(&self, at: jiff::civil::DateTime) -> Option<String> {
+        let until = self.state().quiet_override?;
+        if at < until {
+            return Some(crate::quiet::describe_end(at, until));
+        }
+        self.state().quiet_override = None;
+        let _ = self.index.delete_setting(QUIET_OVERRIDE_KEY);
+        None
     }
 
     /// Asks the scheduler for a scan now (ignored if one is running).
@@ -520,7 +582,7 @@ impl Service {
     /// In quiet hours at local time `at`: when they end, as shown on the dashboard.
     pub fn quiet_state(&self, at: jiff::civil::DateTime) -> Option<String> {
         let windows = self.settings().quiet_hours;
-        if !crate::quiet::is_quiet(&windows, at) {
+        if !crate::quiet::is_quiet(&windows, at) || self.quiet_override_at(at).is_some() {
             return None;
         }
         Some(match crate::quiet::quiet_until(&windows, at) {

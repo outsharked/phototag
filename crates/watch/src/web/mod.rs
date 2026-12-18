@@ -44,6 +44,8 @@ pub fn router(state: WebState) -> Router {
         .route("/fragments/status", get(status_fragment))
         .route("/pause", post(pause))
         .route("/resume", post(resume))
+        .route("/quiet/override", post(override_quiet))
+        .route("/quiet/restore", post(restore_quiet))
         .route("/scan", post(scan))
         .route("/config", get(config_page).post(save_config))
         .route("/config/reset", post(reset_config))
@@ -119,6 +121,8 @@ pub struct StatusView {
     pub paused: bool,
     /// In quiet hours: when they end.
     pub quiet_until: Option<String>,
+    /// Quiet hours overridden with "Run now": when the override ends.
+    pub quiet_override_until: Option<String>,
     pub current: Option<CurrentView>,
     pub last_error: Option<String>,
     pub scan_running: bool,
@@ -179,6 +183,7 @@ fn status_view(service: &Service) -> WebResult<StatusView> {
         eta,
         paused: st.paused,
         quiet_until: st.quiet_until,
+        quiet_override_until: st.quiet_override_until,
         current: st.current.map(|cur| CurrentView {
             id: cur.id,
             path: cur.path,
@@ -243,6 +248,16 @@ async fn pause(State(st): State<WebState>) -> WebResult<Html<String>> {
 
 async fn resume(State(st): State<WebState>) -> WebResult<Html<String>> {
     st.service.resume();
+    status_fragment(State(st)).await
+}
+
+async fn override_quiet(State(st): State<WebState>) -> WebResult<Html<String>> {
+    st.service.override_quiet(jiff::Zoned::now().datetime());
+    status_fragment(State(st)).await
+}
+
+async fn restore_quiet(State(st): State<WebState>) -> WebResult<Html<String>> {
+    st.service.end_quiet_override();
     status_fragment(State(st)).await
 }
 

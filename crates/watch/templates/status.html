@@ -17,8 +17,13 @@
       <button class="primary" hx-post="/resume" hx-target="#status">Resume</button>
     {% else if let Some(until) = s.quiet_until %}
       <strong>Quiet hours</strong> <span class="muted">until {{ until }}: no tagging until then. <a href="/config">Change</a></span>
+      <button class="primary" hx-post="/quiet/override" hx-target="#status" title="Tag now, until these quiet hours end">Run now</button>
       <button hx-post="/pause" hx-target="#status">Pause</button>
     {% else %}
+      {% if let Some(until) = s.quiet_override_until %}
+        <span class="muted">Quiet hours overridden until {{ until }}.</span>
+        <button hx-post="/quiet/restore" hx-target="#status">Quiet again</button>
+      {% endif %}
       {% if let Some(c) = s.current %}
         <a class="current-thumb" href="/photo/{{ c.id }}"><img src="/thumb/{{ c.id }}" alt=""></a>
         <span>Tagging <a class="path" href="/photo/{{ c.id }}">{{ c.path }}</a> <span class="muted">({{ c.elapsed }})</span></span>

@@ -572,6 +572,13 @@ async fn quiet_hours_set_on_the_config_page_show_on_the_dashboard() {
     );
     let (_, status) = ui.get("/fragments/status").await;
     assert!(status.contains("Quiet hours"), "{status}");
+    assert!(status.contains("Run now"), "{status}");
+
+    let (_, status) = ui.post("/quiet/override", &[]).await;
+    assert!(status.contains("Quiet hours overridden until"), "{status}");
+    assert!(status.contains("Quiet again"), "{status}");
+    let (_, status) = ui.post("/quiet/restore", &[]).await;
+    assert!(status.contains("Run now"), "quiet again: {status}");
 
     ui.post("/pause", &[]).await;
     let (_, status) = ui.get("/fragments/status").await;

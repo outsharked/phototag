@@ -427,3 +427,89 @@ async fn ignore_patterns_keep_files_out_of_the_index_and_unwritten() {
     let c = svc.status().unwrap().counts;
     assert_eq!((c.pending, c.tagged), (0, 1));
 }
+
+#[tokio::test]
+async fn run_now_overrides_quiet_hours_until_they_end_restarts_included() {
+    let dir = tempfile::tempdir().unwrap();
+    photo(dir.path(), "a.jpg");
+    let url = spawn_mock_phototag_server(&["dog"]).await;
+    let index = Arc::new(Index::open_in_memory().unwrap());
+    let settings = |url: String| RuntimeSettings {
+        roots: vec![RootConfig {
+            name: "pictures".into(),
+            path: dir.path().to_path_buf(),
+        }],
+        watch: WatchSettings::default(),
+        scan_interval: Duration::from_secs(3600),
+        max_attempts: 2,
+        server_url: url,
+        quiet_hours: vec!["daily 00:00-24:00".parse().unwrap()],
+    };
+    let now = jiff::Zoned::now().datetime();
+
+    let first = Service::new(index.clone(), ExifTool::new(), settings(url.clone()), false);
+    first.scan_all().await.unwrap();
+    assert_eq!(first.work_one().await.unwrap(), WorkResult::Quiet);
+    first.override_quiet(now);
+    let st = first.status().unwrap();
+    assert_eq!(st.quiet_until, None, "not quiet while overridden");
+    assert!(st.quiet_override_until.is_some());
+    drop(first);
+
+    let second = Service::new(index.clone(), ExifTool::new(), settings(url.clone()), false);
+    assert!(
+        second.status().unwrap().quiet_override_until.is_some(),
+        "the override survives a restart"
+    );
+    assert_eq!(second.work_one().await.unwrap(), WorkResult::Tagged);
+
+    second.end_quiet_override();
+    assert!(
+        second.status().unwrap().quiet_until.is_some(),
+        "quiet again"
+    );
+    drop(second);
+    let third = Service::new(index, ExifTool::new(), settings(url), false);
+    assert_eq!(
+        third.status().unwrap().quiet_override_until,
+        None,
+        "ending it is remembered too"
+    );
+}
+
+#[tokio::test]
+async fn run_now_lasts_only_until_the_quiet_hours_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = service(
+        dir.path(),
+        spawn_mock_phototag_server(&["dog"]).await,
+        false,
+    );
+    let mut s = svc.settings();
+    s.quiet_hours = vec!["daily 22:00-07:00".parse().unwrap()];
+    svc.save_settings(s).unwrap();
+    let night = jiff::civil::date(2026, 12, 18).at(23, 0, 0, 0);
+    let morning = jiff::civil::date(2026, 12, 19).at(7, 0, 0, 0);
+
+    svc.override_quiet(night);
+    assert_eq!(svc.quiet_state(night), None);
+    assert_eq!(svc.quiet_override_at(night).as_deref(), Some("Sat 07:00"));
+    assert_eq!(
+        svc.quiet_override_at(morning),
+        None,
+        "over when quiet hours end"
+    );
+    let next_night = jiff::civil::date(2026, 12, 19).at(23, 0, 0, 0);
+    assert!(
+        svc.quiet_state(next_night).is_some(),
+        "the next quiet hours apply as usual"
+    );
+
+    let noon = jiff::civil::date(2026, 12, 19).at(12, 0, 0, 0);
+    svc.override_quiet(noon);
+    assert_eq!(
+        svc.quiet_override_at(noon),
+        None,
+        "nothing to override outside quiet hours"
+    );
+}

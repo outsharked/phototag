@@ -167,7 +167,9 @@ stays quiet: set `quiet_hours = ["Mon-Fri 09:00-18:00"]` under `[service]`
 or on the config page. Each window is days then a time range: `Mon-Fri`,
 `Sat,Sun`, `weekdays`, `weekends` or `daily`, and an end before the start
 runs past midnight (`daily 23:00-07:00`). A photo already being tagged
-finishes first.
+finishes first. During quiet hours the dashboard offers **Run now**, which
+tags until those quiet hours end (restarts included); the next ones apply
+as usual, and **Quiet again** ends the override early.
 **Libraries on a NAS.** Watching files doesn't work over SMB or NFS, so
 for a library mounted from a NAS, run
 [fsfeed](https://github.com/jamietre/fsfeed) on the NAS and add a
