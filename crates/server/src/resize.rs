@@ -3,7 +3,9 @@
 use std::io::Cursor;
 
 use anyhow::{Context, Result};
-use image::{codecs::jpeg::JpegEncoder, DynamicImage, ImageDecoder, ImageReader};
+use image::{
+    codecs::jpeg::JpegEncoder, metadata::Orientation, DynamicImage, ImageDecoder, ImageReader,
+};
 
 const JPEG_QUALITY: u8 = 90;
 
@@ -26,16 +28,9 @@ pub fn prepare(bytes: &[u8], content_type: &str, max_edge: u32) -> Result<Prepar
         return Ok(unchanged());
     }
 
-    let mut decoder = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .context("reading image header")?
-        .into_decoder()
-        .context("unsupported or unrecognised image format")?;
-    let orientation = decoder
-        .orientation()
-        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let (decoder, orientation) = open(bytes)?;
     let (w, h) = decoder.dimensions();
-    if w.max(h) <= max_edge && orientation == image::metadata::Orientation::NoTransforms {
+    if w.max(h) <= max_edge && orientation == Orientation::NoTransforms {
         return Ok(unchanged());
     }
 
@@ -53,6 +48,25 @@ pub fn prepare(bytes: &[u8], content_type: &str, max_edge: u32) -> Result<Prepar
         bytes: out,
         content_type: "image/jpeg".into(),
     })
+}
+
+/// A decoder for `bytes`, and how to turn the image to get it the right way up.
+fn open(bytes: &[u8]) -> Result<(impl ImageDecoder + '_, Orientation)> {
+    let mut decoder = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .context("reading image header")?
+        .into_decoder()
+        .context("unsupported or unrecognised image format")?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    Ok((decoder, orientation))
+}
+
+/// Decodes `bytes` and turns the image the right way up by its EXIF orientation.
+pub fn decode_oriented(bytes: &[u8]) -> Result<DynamicImage> {
+    let (decoder, orientation) = open(bytes)?;
+    let mut img = DynamicImage::from_decoder(decoder).context("decoding image")?;
+    img.apply_orientation(orientation);
+    Ok(img)
 }
 
 #[cfg(test)]

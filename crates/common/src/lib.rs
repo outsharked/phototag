@@ -36,6 +36,9 @@ pub struct ServerInfo {
     /// True when the server can transcribe audio (`POST /transcribe`).
     #[serde(default)]
     pub transcribe: bool,
+    /// True when the server can find faces (`POST /faces`).
+    #[serde(default)]
+    pub faces: bool,
 }
 
 /// `POST /transcribe`'s reply: the speech in a 16 kHz mono WAV.
@@ -51,6 +54,34 @@ pub struct TranscribeResponse {
     /// It is music and the request said to skip that (`?skip_music=true`): not transcribed.
     #[serde(default)]
     pub music: bool,
+}
+
+/// `POST /faces`'s reply: the faces found in a photo.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FacesResponse {
+    /// The models that made the embeddings. Embeddings from different models can't be compared.
+    pub model: String,
+    /// The photo's size in pixels, the right way up (after its EXIF orientation).
+    pub width: u32,
+    pub height: u32,
+    /// Best first.
+    pub faces: Vec<FoundFace>,
+}
+
+/// One face. Positions are fractions (0 to 1) of the photo the right way up, from its top left.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FoundFace {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// The detector's confidence, 0 to 1.
+    pub score: f32,
+    /// Eyes, nose tip and mouth corners, in the detector's order.
+    pub landmarks: [[f32; 2]; 5],
+    /// 128 numbers, unit length: the cosine similarity of two faces' embeddings says how alike
+    /// they are.
+    pub embedding: Vec<f32>,
 }
 
 #[cfg(test)]

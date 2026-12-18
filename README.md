@@ -6,6 +6,7 @@ Local-LLM image keyword tagging. Two binaries:
   bytes (and optionally `?folder=…&taken=YYYY-MM` as context), get back
   `{"keywords": [...], "caption": "...", "raw": "..."}`. Calls a configured
   OpenAI-compatible vision model; writes nothing to disk itself.
+  `POST /faces` finds the faces in an image (see "Faces").
 - **`phototag-watch`** — runs as a service with a web UI (`--serve`),
   watches configured photo library root paths, or (with `--backfill`)
   walks them once. For any image without a
@@ -122,6 +123,17 @@ with it, whisper fills unclear sound with stock phrases, so segments that are
 only such a phrase ("Thank you.", "Thanks for watching!", `[Music]`) are
 dropped; a transcript left empty counts as no speech. Language is detected
 per file.
+
+## Faces
+
+`phototag-server` finds the faces in a photo (`POST /faces` with the image as
+the body). For each one it returns a box, five landmarks, a score and an
+embedding: 128 numbers that are alike for faces of the same person. It
+doesn't know or store names, and `phototag-watch` doesn't use it yet.
+
+It runs on the CPU with two small models the binary carries (OpenCV's YuNet
+and SFace): nothing to configure, and no GPU or gateway needed. Embeddings
+are biometric data, so treat the replies accordingly.
 
 ## Running `phototag-watch`
 Copy `phototag-watch.example.toml`, fill in real paths and your

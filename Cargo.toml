@@ -18,3 +18,7 @@ toml = "0.8"
 clap = { version = "4", features = ["derive", "env"] }
 reqwest = { version = "0.13", features = ["json", "rustls", "multipart"], default-features = false }
 tempfile = "3"
+
+# The sound and face models are very slow without optimisation, and the tests run them.
+[profile.dev.package."*"]
+opt-level = 2
