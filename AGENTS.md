@@ -28,8 +28,11 @@ compiled in from `crates/server/models/`. With `[faces] enabled`,
 `phototag-watch --serve` runs a second worker (`Service::run_face_worker`) that
 sends it every photo once; `crates/watch/src/faces.rs` keeps the faces in the
 index, matches them against named ones and groups the rest. Only faces named by
-a person are examples to match against, never automatic matches. Not built yet:
-writing names into files, and the pages to name people. See
+a person are examples to match against, never automatic matches. The same worker
+writes names into the files (`regions.rs` plans the edit): `faces.written_name`
+is what the file has, and any face whose name differs is written. Region
+positions in files are relative to the image as stored, everywhere else to the
+photo the right way up. Not built yet: the pages to name people. See
 `docs/specs/2026-12-18-face-recognition-design.md`.
 
 `--serve` also transcribes video and audio (`media.rs`, `[watch]

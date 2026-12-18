@@ -14,7 +14,7 @@ use walkdir::WalkDir;
 use crate::client::{ServerUnavailable, TaggerClient, UnprocessableImage};
 use crate::config::{RootConfig, WatchSettings};
 use crate::exif::ExifTool;
-use crate::faces::FaceSettings;
+use crate::faces::{FaceSettings, NamesJob};
 use crate::ignore::IgnoreRules;
 use crate::index::{now, Counts, Index, ScannedFile};
 use crate::pipeline::{is_phototag_keyword, merge_keywords, parse_rejected, rejected_keyword};
@@ -133,6 +133,16 @@ pub enum FaceWork {
     /// Looked at; this many faces were kept.
     Found(usize),
     Skipped,
+    Failed,
+}
+
+/// What the face worker did about the names in one file.
+#[derive(Debug, PartialEq, Eq)]
+pub enum NameWork {
+    Idle,
+    Written,
+    /// The file isn't what the index knows: nothing was written.
+    Changed,
     Failed,
 }
 
@@ -925,9 +935,10 @@ impl Service {
         let client = TaggerClient::new(settings.server_url.clone());
         let found = async {
             let image = tokio::fs::read(path).await.context("reading the photo")?;
-            client.find_faces(image).await
+            let found = client.find_faces(image).await?;
+            Ok::<_, anyhow::Error>((found, self.exif.read_people(path).await?))
         };
-        let found = match found.await {
+        let (found, people) = match found.await {
             Ok(f) => f,
             Err(e) if e.is::<ServerUnavailable>() => return Err(e),
             Err(e) => {
@@ -944,11 +955,64 @@ impl Service {
         };
         let svc = self.clone();
         let kept = tokio::task::spawn_blocking(move || {
-            svc.index.store_faces(&job, &found, &settings.faces)
+            // If they disagree about which way up the photo is, the names in it can't be placed.
+            let people = (people.upright_size() == (found.width, found.height)).then_some(&people);
+            svc.index.store_faces(&job, &found, people, &settings.faces)
         })
         .await??;
         // `None`: the file changed meanwhile and is still queued.
         Ok(kept.map_or(FaceWork::Skipped, FaceWork::Found))
+    }
+
+    /// Writes the names of the people in the next photo that doesn't have them yet into its file.
+    pub async fn write_names_to_one(&self) -> Result<NameWork> {
+        let settings = self.settings();
+        let Some(job) = self.index.next_names_job(settings.max_attempts)? else {
+            return Ok(NameWork::Idle);
+        };
+        match self.write_names(&job, &settings).await {
+            Ok(work) => Ok(work),
+            Err(e) => {
+                tracing::warn!(path = job.file.path, "writing names failed: {e:#}");
+                self.index.names_failed(job.file.id, &format!("{e:#}"))?;
+                Ok(NameWork::Failed)
+            }
+        }
+    }
+
+    async fn write_names(&self, job: &NamesJob, settings: &RuntimeSettings) -> Result<NameWork> {
+        let (id, path) = (job.file.id, Path::new(&job.file.path));
+        let rules = compile(&settings.watch)?;
+        let ignored = |r: &RootConfig| rules.is_ignored_under(&r.path, path, false);
+        if settings.roots.iter().any(ignored) {
+            anyhow::bail!("the file is ignored now");
+        }
+        let _guard = self.write_lock.lock().await;
+        let (size, mtime) = stat(path)?;
+        if !job.file.is_current(size, mtime) {
+            // Tagged meanwhile, or changed by someone else: then it's read again before anything
+            // is written over it.
+            let file = self.index.file(id)?.context("no such file")?;
+            if (file.size, file.mtime) != (size, mtime) {
+                let mut summary = ScanSummary::default();
+                let scan = self.next_scan_id();
+                self.index_found(&file.root, path, size, mtime, scan, &mut summary)
+                    .await?;
+            }
+            return Ok(NameWork::Changed);
+        }
+        let people = self.exif.read_people(path).await?;
+        if people.upright_size() != job.upright_size {
+            anyhow::bail!("can't tell which way up the photo is");
+        }
+        let root = &settings.faces.people_root;
+        let edit = people.edit(&job.changes, root, &job.ours);
+        self.exif.write_people(path, &edit, root).await?;
+        let (size, mtime) = stat(path)?;
+        self.index.update_stat(id, size, mtime)?;
+        self.index
+            .names_written(job, &edit.keywords_after(&people.keywords))?;
+        Ok(NameWork::Written)
     }
 
     /// The face worker loop: goes through the photos in the background, whatever the quiet hours or
@@ -956,6 +1020,11 @@ impl Service {
     pub async fn run_face_worker(self: Arc<Self>) {
         let mut consecutive_failures = 0u32;
         loop {
+            match self.write_names_to_one().await {
+                Ok(NameWork::Idle) => {}
+                Ok(_) => continue,
+                Err(e) => tracing::error!("writing names: {e:#}"),
+            }
             let wait = match self.find_faces_in_one().await {
                 Ok(FaceWork::Found(_) | FaceWork::Skipped) => {
                     consecutive_failures = 0;

@@ -21,11 +21,15 @@ use crate::pipeline::{find_phototag_marker, is_phototag_keyword};
 const SCHEMA_VERSION: i64 = 3;
 
 /// Version 3: faces (see `faces.rs`). `faces_model` is the model that looked for faces in a file;
-/// NULL until one has. Names differing only in case are the same person.
+/// NULL until one has. `written_name` is the name the file has for a face. Names differing only in case are the same person.
 const SCHEMA_V3: &str = "
 ALTER TABLE files ADD COLUMN faces_model TEXT;
 ALTER TABLE files ADD COLUMN faces_attempts INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE files ADD COLUMN faces_error TEXT;
+ALTER TABLE files ADD COLUMN faces_width INTEGER;
+ALTER TABLE files ADD COLUMN faces_height INTEGER;
+ALTER TABLE files ADD COLUMN names_attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE files ADD COLUMN names_error TEXT;
 CREATE INDEX files_faces ON files (faces_attempts, mtime DESC) WHERE faces_model IS NULL;
 CREATE TABLE people (
     id   INTEGER PRIMARY KEY,
@@ -46,7 +50,9 @@ CREATE TABLE faces (
     person_id INTEGER REFERENCES people (id) ON DELETE SET NULL,
     source    TEXT,
     group_id  INTEGER REFERENCES face_groups (id) ON DELETE SET NULL,
-    ignored   INTEGER NOT NULL DEFAULT 0
+    ignored   INTEGER NOT NULL DEFAULT 0,
+    written_name TEXT,
+    written_auto INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX faces_file ON faces (file_id);
 CREATE INDEX faces_person ON faces (person_id);
@@ -148,6 +154,8 @@ pub enum Source {
     Ai,
     /// Added in the UI.
     User,
+    /// The name of somebody in the photo, added with their face.
+    Face,
     /// Found on an already-tagged file when the index was built, origin unknown.
     File,
 }
@@ -158,6 +166,7 @@ impl Source {
             Source::Existing => "existing",
             Source::Ai => "ai",
             Source::User => "user",
+            Source::Face => "face",
             Source::File => "file",
         }
     }
@@ -166,6 +175,7 @@ impl Source {
         match s {
             "ai" => Source::Ai,
             "user" => Source::User,
+            "face" => Source::Face,
             "existing" => Source::Existing,
             _ => Source::File,
         }
@@ -342,7 +352,8 @@ impl Index {
                          attempts = CASE WHEN ?5 = 'pending' THEN 0 ELSE attempts END,
                          last_error = CASE WHEN ?5 = 'pending' THEN NULL ELSE last_error END,
                          last_seen = ?7, description = ?8,
-                         faces_model = NULL, faces_attempts = 0, faces_error = NULL
+                         faces_model = NULL, faces_attempts = 0, faces_error = NULL,
+                         names_attempts = 0, names_error = NULL
                      WHERE id = ?1",
                     params![
                         id,
@@ -864,7 +875,7 @@ fn load_keywords(conn: &Connection, id: i64) -> Result<Vec<Keyword>> {
 
 /// Replaces a file's visible keywords and its search entry. Keywords already
 /// recorded keep their source; new ones get `new_source(keyword)`.
-fn replace_keywords(
+pub(crate) fn replace_keywords(
     conn: &Connection,
     id: i64,
     all: &[String],
@@ -916,7 +927,7 @@ fn replace_keywords(
     Ok(())
 }
 
-fn log_event_tx(
+pub(crate) fn log_event_tx(
     conn: &Connection,
     file_id: Option<i64>,
     kind: &str,

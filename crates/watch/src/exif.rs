@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{bail, Context, Result};
 
+use crate::regions::{FilePeople, PeopleEdit};
+
 struct Proc {
     child: Child,
     stdin: ChildStdin,
@@ -259,6 +261,64 @@ impl ExifTool {
         })
     }
 
+    /// The face regions and keywords in a file (see `regions.rs`).
+    pub async fn read_people(&self, path: &Path) -> Result<FilePeople> {
+        let mut args: Vec<String> = [
+            "-charset",
+            "iptc=UTF8",
+            "-j",
+            "-n",
+            "-struct",
+            "-IPTC:Keywords",
+            "-XMP-dc:Subject",
+            "-XMP-mwg-rs:RegionInfo",
+            "-IFD0:Orientation",
+            "-ImageWidth",
+            "-ImageHeight",
+        ]
+        .map(str::to_string)
+        .to_vec();
+        args.push(path_arg(path)?);
+        let (stdout, stderr) = self.run(args).await?;
+        if let Some(err) = error_line(&stderr) {
+            bail!("exiftool could not read {}: {err}", path.display());
+        }
+        let parsed: Vec<serde_json::Value> = serde_json::from_str(&stdout)
+            .with_context(|| format!("parsing exiftool JSON output for {}", path.display()))?;
+        let obj = parsed
+            .into_iter()
+            .next()
+            .with_context(|| format!("exiftool returned no JSON object for {}", path.display()))?;
+        let mut keywords: Vec<String> = Vec::new();
+        for key in ["Keywords", "Subject"] {
+            for kw in json_list(obj.get(key), key, path)? {
+                if !keywords.contains(&kw) {
+                    keywords.push(kw);
+                }
+            }
+        }
+        let number = |key: &str| obj.get(key).and_then(serde_json::Value::as_u64);
+        Ok(FilePeople {
+            orientation: number("Orientation")
+                .filter(|o| (1..=8).contains(o))
+                .unwrap_or(1) as u8,
+            width: number("ImageWidth").unwrap_or(0) as u32,
+            height: number("ImageHeight").unwrap_or(0) as u32,
+            info: obj.get("RegionInfo").cloned().unwrap_or_default(),
+            keywords,
+        })
+    }
+
+    /// Writes names into a file, in one go. Like [`ExifTool::write_tags`] it keeps the file's
+    /// modification time and leaves no backup.
+    pub async fn write_people(&self, path: &Path, edit: &PeopleEdit, root: &str) -> Result<()> {
+        let mut args: Vec<String> = ["-overwrite_original", "-P", "-charset", "iptc=UTF8"]
+            .map(str::to_string)
+            .to_vec();
+        args.extend(edit.args(root, !is_png(path)));
+        self.write(path, args).await
+    }
+
     /// Replaces the file's keyword list with `keywords`, in place (no
     /// `_original` backup) and keeping the file's modification time. Writes
     /// both `IPTC:Keywords` and `XMP-dc:Subject`, except for PNG, which has
@@ -281,10 +341,7 @@ impl ExifTool {
                 path.display()
             );
         }
-        let png = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("png"));
+        let png = is_png(path);
 
         let mut args: Vec<String> = vec![
             "-overwrite_original".into(),
@@ -304,6 +361,11 @@ impl ExifTool {
             }
             args.push(format!("-XMP-dc:Description={d}"));
         }
+        self.write(path, args).await
+    }
+
+    /// Runs exiftool with `args` on `path`, and makes sure that it wrote the file.
+    async fn write(&self, path: &Path, mut args: Vec<String>) -> Result<()> {
         args.push(path_arg(path)?);
 
         remove_stale_tmp(path);
@@ -366,6 +428,13 @@ fn year_month(d: &str) -> Option<String> {
         return None;
     }
     Some(format!("{y}-{m}"))
+}
+
+/// PNG has no IPTC block.
+fn is_png(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("png"))
 }
 
 /// The path as an exiftool argument. `--` can't be used to end options in

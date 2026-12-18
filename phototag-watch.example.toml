@@ -46,6 +46,7 @@ max_attempts = 3                         # per file, before it stays "failed"
 # auto_threshold = 0.55     # similarity from which a face gets a name without asking
 # suggest_threshold = 0.363 # ... and from which a name is suggested
 # min_face_px = 40          # smaller faces are left out
+# people_root = "People"    # names are filed under this in hierarchical keywords
 
 # Optional: poll an fsfeed server (https://github.com/jamietre/fsfeed) on the
 # machine that owns the photos for what changed, every interval_secs. Useful

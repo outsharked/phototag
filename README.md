@@ -138,8 +138,15 @@ are biometric data, so treat the replies accordingly.
 With `[faces] enabled = true`, `phototag-watch --serve` goes through the
 library in the background, quiet hours or not, and keeps the faces and their
 embeddings in its index. It matches them against faces that have been named,
-and groups the ones it doesn't know. This is unfinished: there are no pages
-for naming people yet, and names aren't written to the files.
+and groups the ones it doesn't know.
+
+Names go into the photos, where other programs find them: a face region
+(`XMP-mwg-rs:RegionInfo`, which digiKam, Lightroom and Immich read), the
+keyword `Anna`, and `People/Anna` in the hierarchical keywords. Regions and
+names already in a photo are read too, and changes made to them in another
+program are followed.
+
+This is unfinished: there are no pages for naming people yet.
 
 ## Running `phototag-watch`
 Copy `phototag-watch.example.toml`, fill in real paths and your

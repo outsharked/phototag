@@ -9,6 +9,7 @@ pub mod index;
 pub mod media;
 pub mod pipeline;
 pub mod quiet;
+pub mod regions;
 pub mod service;
 pub mod settings;
 pub mod watcher;

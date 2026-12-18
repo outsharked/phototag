@@ -123,7 +123,11 @@ keywords that are already there, including ones written by other tools, are kept
 
 - **Face region:** `XMP-mwg-rs:RegionInfo` gets a region with `Type=Face`, `Name=Anna`, an
   `Area` (centre x/y, w/h, unit `normalized`) and `AppliedToDimensions`. If a region already
-  overlaps the face (IoU ≥ 0.5), it's updated rather than a second one added.
+  overlaps the face (IoU ≥ 0.3), it's updated rather than a second one added.
+  - Positions are relative to the image **as stored**, before EXIF rotation: both Immich and
+    digiKam read them that way (checked in their sources).
+  - A name nobody has confirmed gets the region description `phototag: matched automatically`.
+    Without it, rebuilding the index would turn phototag's own guesses into examples.
 - **Keywords:** following what Lightroom and digiKam do:
   - `XMP-lr:HierarchicalSubject` gets `People|Anna`;
   - `XMP-digiKam:TagsList` gets `People/Anna`;
@@ -138,8 +142,16 @@ keywords that are already there, including ones written by other tools, are kept
     `phototag:rejected:People/Anna` is written. `merge_keywords` already honours that marker,
     and matching does too: it won't name Anna in that photo again. If Anna really is in the
     photo, naming her face by hand overrides it.
-  - **"Not a face" / "ignore this person":** the face is marked ignored in the index and its
-    region removed, but only if phototag wrote that region.
+  - **"Not a face" / "ignore this person":** the face is marked ignored in the index, and its
+    region, if any, loses its name.
+  - **The plain keyword** only comes off if phototag added it.
+- **Changes made by another program win:** a renamed region renames the face, and a region taken
+  out counts as "not this person". If the photo has lost all of phototag's metadata, it was
+  probably exported over, and the names go in again.
+- **Regions for a photo of another shape** (`AppliedToDimensions` doesn't fit: it was cropped by a
+  program that left them alone) are in the wrong places. They're not read, and are dropped when
+  phototag writes its own; names in them stay as plain keywords.
+- **A file that changed since it was read** is read again before anything is written to it.
 - **Regions already in the files** are read during the scan and become named examples
   (`source=file`). Photos already tagged in digiKam, Picasa or Lightroom start the gallery off
   for free.
@@ -235,14 +247,11 @@ automatically.
 2. ~~Server `/faces` and its model packaging.~~ Done.
 3. ~~The index tables, the face pass and matching.~~ Done, except for its pause and resume, which
    come with the UI.
-4. Writing to files and importing existing regions.
+4. ~~Writing to files and importing existing regions.~~ Done.
 5. The People, Review and Photo-page UI.
 
 ## Open questions
 
-- **Region coordinates and EXIF rotation.** The MWG spec says regions are relative to the
-  image as displayed, but tools have disagreed in practice. Check round trips with digiKam
-  and Immich on rotated phone photos before settling this.
 - **HEIC files.** Detection needs the decoded pixels. The server's `image` crate doesn't
   decode HEIC, so either the watch sends its existing JPEG thumbnail or preview (good enough
   for faces of 40 px and up), or HEIC is skipped in the first version.

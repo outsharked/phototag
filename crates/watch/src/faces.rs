@@ -10,12 +10,13 @@
 
 use std::collections::{HashMap, HashSet};
 
-use anyhow::{bail, ensure, Result};
+use anyhow::{bail, ensure, Context, Result};
 use phototag_common::FacesResponse;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 
-use crate::index::Index;
+use crate::index::{log_event_tx, replace_keywords, Index, Source};
+use crate::regions::{self, overlap, FilePeople, NameChange, NamedPlace};
 
 /// Average similarity to a group's members from which a face joins it.
 const GROUP_SIMILARITY: f32 = 0.40;
@@ -40,6 +41,8 @@ pub struct FaceSettings {
     /// Faces with a shorter side than this many pixels are left out: mostly people in the
     /// background, and too small to tell apart.
     pub min_face_px: f32,
+    /// Top of the keyword hierarchy people's names are filed under in the photos.
+    pub people_root: String,
 }
 
 impl Default for FaceSettings {
@@ -49,6 +52,7 @@ impl Default for FaceSettings {
             auto_threshold: 0.55,
             suggest_threshold: 0.363,
             min_face_px: 40.0,
+            people_root: "People".into(),
         }
     }
 }
@@ -65,6 +69,7 @@ impl FaceSettings {
             self.min_face_px >= 0.0,
             "[faces] min_face_px can't be negative"
         );
+        clean_name(&self.people_root).context("[faces] people_root")?;
         Ok(())
     }
 }
@@ -212,13 +217,6 @@ fn closest_group(face: &[f32], groups: &[Group]) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
-fn overlap(a: [f32; 4], b: [f32; 4]) -> f32 {
-    let w = ((a[0] + a[2]).min(b[0] + b[2]) - a[0].max(b[0])).max(0.0);
-    let h = ((a[1] + a[3]).min(b[1] + b[3]) - a[1].max(b[1])).max(0.0);
-    let both = w * h;
-    both / (a[2] * a[3] + b[2] * b[3] - both)
-}
-
 fn to_blob(v: &[f32]) -> Vec<u8> {
     v.iter().flat_map(|f| f.to_le_bytes()).collect()
 }
@@ -358,6 +356,36 @@ pub struct FaceJob {
     mtime: i64,
 }
 
+impl FaceJob {
+    /// True if the file, now of this size and modification time, is as it was.
+    pub fn is_current(&self, size: u64, mtime: i64) -> bool {
+        self.size == size as i64 && self.mtime == mtime
+    }
+}
+
+/// A photo whose file doesn't say what the index does about the people in it.
+#[derive(Debug, Clone)]
+pub struct NamesJob {
+    pub file: FaceJob,
+    /// Size of the photo the faces were found in, the right way up.
+    pub upright_size: (u32, u32),
+    pub changes: Vec<NameChange>,
+    /// Plain keywords (lowercase) added for a face earlier.
+    pub ours: HashSet<String>,
+    faces: Vec<i64>,
+}
+
+/// The name a face `f` of person `p` should have in its file.
+const WANTED: &str =
+    "CASE WHEN f.ignored = 0 AND f.source IN ('user', 'file', 'auto') THEN p.name END";
+
+fn unwritten() -> String {
+    format!(
+        "(({WANTED}) COLLATE BINARY IS NOT f.written_name
+          OR (f.written_name IS NOT NULL AND (f.source = 'auto') <> f.written_auto))"
+    )
+}
+
 /// The face tables. Like the rest of the index, synchronous: async callers use `spawn_blocking`.
 impl Index {
     /// The next file to look for faces in: those that haven't failed first, then newest first.
@@ -401,12 +429,14 @@ impl Index {
     }
 
     /// Keeps the faces found in a photo, and names the ones it can. A face that was already known
-    /// keeps its name. Returns how many faces there are, or `None` when the file has changed since
+    /// keeps its name, unless the file (`people`) says otherwise: there, names may have been given,
+    /// changed or removed with another program. Returns how many faces there are, or `None` when the file has changed since
     /// it was queued, and is to be looked at again.
     pub fn store_faces(
         &self,
         job: &FaceJob,
         found: &FacesResponse,
+        people: Option<&FilePeople>,
         settings: &FaceSettings,
     ) -> Result<Option<usize>> {
         let mut conn = self.conn();
@@ -478,9 +508,16 @@ impl Index {
         for gone in known {
             tx.execute("DELETE FROM faces WHERE id = ?1", [gone.id])?;
         }
+        if let Some(people) = people {
+            follow_file(&tx, job.id, people)?;
+        }
         if !new.is_empty() {
             let examples = load_examples(&tx)?;
             let mut groups = None;
+            let rejected_here = match people {
+                Some(p) => rejected_in_file(&tx, p, &settings.people_root)?,
+                None => HashSet::new(),
+            };
             for (id, embedding) in new {
                 let open: bool = tx.query_row(
                     &format!("SELECT {IS_OPEN} FROM faces WHERE id = ?1"),
@@ -490,7 +527,15 @@ impl Index {
                 if !open {
                     continue;
                 }
-                let m = identify(embedding, &examples, &load_rejected(&tx, id)?, settings);
+                let mut rejected = load_rejected(&tx, id)?;
+                for person in &rejected_here {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO face_rejections (face_id, person_id) VALUES (?1, ?2)",
+                        [id, *person],
+                    )?;
+                    rejected.insert(*person);
+                }
+                let m = identify(embedding, &examples, &rejected, settings);
                 record(&tx, id, m)?;
                 if m == Match::Unknown {
                     let groups = match &mut groups {
@@ -502,8 +547,10 @@ impl Index {
             }
         }
         tx.execute(
-            "UPDATE files SET faces_model = ?2, faces_error = NULL WHERE id = ?1",
-            params![job.id, found.model],
+            "UPDATE files SET faces_model = ?2, faces_error = NULL, faces_width = ?3,
+                 faces_height = ?4
+             WHERE id = ?1",
+            params![job.id, found.model, found.width, found.height],
         )?;
         tx.commit()?;
         Ok(Some(kept))
@@ -515,10 +562,7 @@ impl Index {
         let name = clean_name(name)?;
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        tx.execute("INSERT OR IGNORE INTO people (name) VALUES (?1)", [name])?;
-        let person: i64 = tx.query_row("SELECT id FROM people WHERE name = ?1", [name], |r| {
-            r.get(0)
-        })?;
+        let person = person_named(&tx, name)?;
         for face in faces {
             let n = tx.execute(
                 "UPDATE faces SET person_id = ?2, source = 'user', group_id = NULL, ignored = 0
@@ -532,6 +576,7 @@ impl Index {
                 "DELETE FROM face_rejections WHERE face_id = ?1 AND person_id = ?2",
                 params![face, person],
             )?;
+            try_writing_again(&tx, *face)?;
         }
         tx.commit()?;
         Ok(())
@@ -552,6 +597,7 @@ impl Index {
                 "UPDATE faces SET person_id = NULL, source = NULL WHERE id = ?1",
                 [face],
             )?;
+            try_writing_again(&tx, *face)?;
         }
         tx.commit()?;
         Ok(())
@@ -567,8 +613,118 @@ impl Index {
                  WHERE id = ?1",
                 [face],
             )?;
+            try_writing_again(&tx, *face)?;
         }
         tx.commit()?;
+        Ok(())
+    }
+
+    /// The next photo to write names into (or take them out of).
+    pub fn next_names_job(&self, max_attempts: i64) -> Result<Option<NamesJob>> {
+        let conn = self.conn();
+        let sql = format!(
+            "SELECT n.id, n.path, n.size, n.mtime, n.faces_width, n.faces_height
+             FROM faces f JOIN files n ON n.id = f.file_id LEFT JOIN people p ON p.id = f.person_id
+             WHERE {} AND n.faces_model IS NOT NULL AND n.names_attempts < ?1
+             ORDER BY n.names_attempts, n.id LIMIT 1",
+            unwritten()
+        );
+        let found = conn
+            .prepare_cached(&sql)?
+            .query_row([max_attempts], |r| {
+                let file = FaceJob {
+                    id: r.get(0)?,
+                    path: r.get(1)?,
+                    size: r.get(2)?,
+                    mtime: r.get(3)?,
+                };
+                Ok((file, (r.get(4)?, r.get(5)?)))
+            })
+            .optional()?;
+        let Some((file, upright_size)) = found else {
+            return Ok(None);
+        };
+        let sql = format!(
+            "SELECT f.id, f.x, f.y, f.w, f.h, {WANTED}, f.source = 'auto', f.written_name,
+                 EXISTS (SELECT 1 FROM face_rejections j JOIN people q ON q.id = j.person_id
+                         WHERE j.face_id = f.id AND q.name = f.written_name)
+             FROM faces f LEFT JOIN people p ON p.id = f.person_id
+             WHERE f.file_id = ?1 AND {} ORDER BY f.x, f.id",
+            unwritten()
+        );
+        let (faces, changes) = conn
+            .prepare_cached(&sql)?
+            .query_map([file.id], |r| {
+                let change = NameChange {
+                    place: [r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?],
+                    name: r.get(5)?,
+                    auto: r.get::<_, Option<bool>>(6)?.unwrap_or(false),
+                    was: r.get(7)?,
+                    rejected: r.get(8)?,
+                };
+                Ok((r.get::<_, i64>(0)?, change))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let ours = conn
+            .prepare_cached("SELECT keyword FROM keywords WHERE file_id = ?1 AND source = ?2")?
+            .query_map(params![file.id, Source::Face.as_str()], |r| {
+                Ok(r.get::<_, String>(0)?.to_lowercase())
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Some(NamesJob {
+            file,
+            upright_size,
+            changes,
+            ours,
+            faces,
+        }))
+    }
+
+    /// The file now has the names of `job`, and these keywords.
+    pub fn names_written(&self, job: &NamesJob, keywords: &[String]) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        for (face, c) in job.faces.iter().zip(&job.changes) {
+            tx.execute(
+                "UPDATE faces SET written_name = ?2, written_auto = ?3 WHERE id = ?1",
+                params![face, c.name, c.auto && c.name.is_some()],
+            )?;
+        }
+        let named: HashSet<String> = job
+            .changes
+            .iter()
+            .filter_map(|c| Some(c.name.as_ref()?.to_lowercase()))
+            .collect();
+        replace_keywords(&tx, job.file.id, keywords, |k| {
+            if named.contains(&k.to_lowercase()) {
+                Source::Face
+            } else {
+                Source::Existing
+            }
+        })?;
+        let detail: Vec<String> = job
+            .changes
+            .iter()
+            .map(|c| match (&c.name, &c.was) {
+                (Some(n), Some(w)) if n != w => format!("{n} (was {w})"),
+                (Some(n), _) => n.clone(),
+                (None, w) => format!("not {}", w.as_deref().unwrap_or("anyone")),
+            })
+            .collect();
+        log_event_tx(&tx, Some(job.file.id), "people", Some(&detail.join(", ")))?;
+        tx.execute(
+            "UPDATE files SET names_attempts = 0, names_error = NULL WHERE id = ?1",
+            [job.file.id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn names_failed(&self, file: i64, error: &str) -> Result<()> {
+        self.conn().execute(
+            "UPDATE files SET names_error = ?2, names_attempts = names_attempts + 1 WHERE id = ?1",
+            params![file, error],
+        )?;
         Ok(())
     }
 
@@ -701,6 +857,112 @@ impl Index {
             suggested,
         })
     }
+}
+
+/// The person's id; names differing only in case are the same person.
+fn person_named(conn: &Connection, name: &str) -> Result<i64> {
+    conn.execute("INSERT OR IGNORE INTO people (name) VALUES (?1)", [name])?;
+    Ok(
+        conn.query_row("SELECT id FROM people WHERE name = ?1", [name], |r| {
+            r.get(0)
+        })?,
+    )
+}
+
+/// Somebody has changed the face: failures to write to its file are forgotten.
+fn try_writing_again(conn: &Connection, face: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE files SET names_attempts = 0 WHERE id = (SELECT file_id FROM faces WHERE id = ?1)",
+        [face],
+    )?;
+    Ok(())
+}
+
+/// Names that can be written back as they are: one level of a hierarchy.
+fn usable(name: &str) -> bool {
+    !name.contains(['/', '|']) && !name.chars().any(char::is_control)
+}
+
+/// Brings the faces of a file in line with the names in it, wherever those aren't what phototag
+/// left there.
+fn follow_file(conn: &Connection, file: i64, people: &FilePeople) -> Result<()> {
+    let mut named: Vec<NamedPlace> = people.named();
+    named.retain(|n| usable(&n.name));
+    let faces: Vec<(i64, [f32; 4], Option<String>)> = conn
+        .prepare_cached("SELECT id, x, y, w, h, written_name FROM faces WHERE file_id = ?1")?
+        .query_map([file], |r| {
+            let place = [r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?];
+            Ok((r.get(0)?, place, r.get(5)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    for (face, place, written) in faces {
+        let closest = named
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (i, overlap(n.place, place)))
+            .filter(|(_, o)| *o >= regions::SAME_PLACE)
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| named.swap_remove(i));
+        match (closest, written) {
+            // As phototag left it.
+            (Some(n), Some(w)) if n.name == w => {}
+            (Some(n), _) => {
+                let source = if n.auto {
+                    FaceSource::Auto
+                } else {
+                    FaceSource::File
+                };
+                conn.execute(
+                    "UPDATE faces SET person_id = ?2, source = ?3, written_name = ?4,
+                         written_auto = ?5, group_id = NULL, ignored = 0
+                     WHERE id = ?1",
+                    params![
+                        face,
+                        person_named(conn, &n.name)?,
+                        source.as_str(),
+                        n.name,
+                        n.auto
+                    ],
+                )?;
+            }
+            // Somebody took the name out.
+            (None, Some(w)) if people.has_phototag_keywords() && !people.outdated() => {
+                conn.execute(
+                    "INSERT OR IGNORE INTO face_rejections (face_id, person_id) VALUES (?1, ?2)",
+                    [face, person_named(conn, &w)?],
+                )?;
+                conn.execute(
+                    "UPDATE faces SET person_id = NULL, source = NULL, written_name = NULL,
+                         written_auto = 0
+                     WHERE id = ?1",
+                    [face],
+                )?;
+            }
+            // The photo lost all its metadata, phototag's included, or was cropped: the names go
+            // in again.
+            (None, Some(_)) => {
+                conn.execute(
+                    "UPDATE faces SET written_name = NULL, written_auto = 0 WHERE id = ?1",
+                    [face],
+                )?;
+            }
+            (None, None) => {}
+        }
+    }
+    Ok(())
+}
+
+/// The people somebody said aren't in this photo.
+fn rejected_in_file(conn: &Connection, people: &FilePeople, root: &str) -> Result<HashSet<i64>> {
+    let mut rejected = HashSet::new();
+    let mut stmt = conn.prepare_cached("SELECT id, name FROM people")?;
+    let mut rows = stmt.query([])?;
+    while let Some(r) = rows.next()? {
+        if people.rejects(root, &r.get::<_, String>(1)?) {
+            rejected.insert(r.get(0)?);
+        }
+    }
+    Ok(rejected)
 }
 
 struct Open {
@@ -843,7 +1105,7 @@ mod tests {
             faces,
         };
         index
-            .store_faces(job, &found, &FaceSettings::default())
+            .store_faces(job, &found, None, &FaceSettings::default())
             .unwrap()
     }
 
