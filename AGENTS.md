@@ -24,8 +24,13 @@ Local-LLM image keyword tagging. Two Rust binaries in one Cargo workspace:
 
 `POST /faces` (`crates/server/src/faces.rs`) finds the faces in an image and
 returns a box and a 128-number embedding for each, on the CPU, with two models
-compiled in from `crates/server/models/`. `phototag-watch` doesn't use it yet:
-see `docs/specs/2026-12-18-face-recognition-design.md`.
+compiled in from `crates/server/models/`. With `[faces] enabled`,
+`phototag-watch --serve` runs a second worker (`Service::run_face_worker`) that
+sends it every photo once; `crates/watch/src/faces.rs` keeps the faces in the
+index, matches them against named ones and groups the rest. Only faces named by
+a person are examples to match against, never automatic matches. Not built yet:
+writing names into files, and the pages to name people. See
+`docs/specs/2026-12-18-face-recognition-design.md`.
 
 `--serve` also transcribes video and audio (`media.rs`, `[watch]
 media_extensions`): ffmpeg extracts a 16 kHz WAV, `phototag-server`'s

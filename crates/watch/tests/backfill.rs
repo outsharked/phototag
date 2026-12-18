@@ -30,6 +30,7 @@ async fn backfill_tags_untagged_files_across_multiple_roots() {
 
     let config = Config {
         service: Default::default(),
+        faces: Default::default(),
         server_url: "unused-in-this-test".into(),
         roots: vec![
             RootConfig {
@@ -64,6 +65,7 @@ async fn backfill_can_be_restricted_to_a_single_named_root() {
 
     let config = Config {
         service: Default::default(),
+        faces: Default::default(),
         server_url: "unused-in-this-test".into(),
         roots: vec![
             RootConfig {
@@ -98,6 +100,7 @@ async fn backfill_errors_when_only_root_names_a_nonexistent_root() {
 
     let config = Config {
         service: Default::default(),
+        faces: Default::default(),
         server_url: "unused-in-this-test".into(),
         roots: vec![RootConfig {
             name: "a".into(),
@@ -126,6 +129,7 @@ async fn backfill_survives_a_root_with_a_nonexistent_path() {
 
     let config = Config {
         service: Default::default(),
+        faces: Default::default(),
         server_url: "unused-in-this-test".into(),
         roots: vec![
             RootConfig {
@@ -160,6 +164,7 @@ async fn backfill_reindexes_outdated_files_only_when_requested() {
 
     let config = Config {
         service: Default::default(),
+        faces: Default::default(),
         server_url: "unused-in-this-test".into(),
         roots: vec![RootConfig {
             name: "root".into(),

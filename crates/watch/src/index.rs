@@ -18,7 +18,45 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::pipeline::{find_phototag_marker, is_phototag_keyword};
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
+
+/// Version 3: faces (see `faces.rs`). `faces_model` is the model that looked for faces in a file;
+/// NULL until one has. Names differing only in case are the same person.
+const SCHEMA_V3: &str = "
+ALTER TABLE files ADD COLUMN faces_model TEXT;
+ALTER TABLE files ADD COLUMN faces_attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE files ADD COLUMN faces_error TEXT;
+CREATE INDEX files_faces ON files (faces_attempts, mtime DESC) WHERE faces_model IS NULL;
+CREATE TABLE people (
+    id   INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE
+);
+CREATE TABLE face_groups (
+    id  INTEGER PRIMARY KEY,
+    sum BLOB NOT NULL,
+    n   INTEGER NOT NULL
+);
+CREATE TABLE faces (
+    id        INTEGER PRIMARY KEY,
+    file_id   INTEGER NOT NULL REFERENCES files (id) ON DELETE CASCADE,
+    x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL,
+    score     REAL NOT NULL,
+    embedding BLOB NOT NULL,
+    model     TEXT NOT NULL,
+    person_id INTEGER REFERENCES people (id) ON DELETE SET NULL,
+    source    TEXT,
+    group_id  INTEGER REFERENCES face_groups (id) ON DELETE SET NULL,
+    ignored   INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX faces_file ON faces (file_id);
+CREATE INDEX faces_person ON faces (person_id);
+CREATE INDEX faces_group ON faces (group_id);
+CREATE TABLE face_rejections (
+    face_id   INTEGER NOT NULL REFERENCES faces (id) ON DELETE CASCADE,
+    person_id INTEGER NOT NULL REFERENCES people (id) ON DELETE CASCADE,
+    PRIMARY KEY (face_id, person_id)
+);
+";
 
 /// Version 2: the file's description (searchable) and the model's raw reply. Existing rows get
 /// `size = -1` so the next scan reads every file's metadata again and picks up descriptions
@@ -236,27 +274,23 @@ impl Index {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        match version {
-            0 => {
-                conn.execute_batch(SCHEMA_V1)?;
-                conn.execute_batch(SCHEMA_V2)?;
-                conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-            }
-            1 => {
-                conn.execute_batch(&format!("BEGIN; {SCHEMA_V2} COMMIT;"))?;
-                conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-            }
-            SCHEMA_VERSION => {}
-            v => bail!(
-                "index schema version {v} is newer than this phototag-watch ({SCHEMA_VERSION})"
-            ),
+        if version > SCHEMA_VERSION {
+            bail!(
+                "index schema version {version} is newer than this phototag-watch ({SCHEMA_VERSION})"
+            );
+        }
+        if version < SCHEMA_VERSION {
+            let steps = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3][version as usize..].concat();
+            conn.execute_batch(&format!(
+                "BEGIN; {steps} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+            ))?;
         }
         Ok(Index {
             conn: Mutex::new(conn),
         })
     }
 
-    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+    pub(crate) fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -307,7 +341,8 @@ impl Index {
                     "UPDATE files SET root = ?2, size = ?3, mtime = ?4, status = ?5, marker = ?6,
                          attempts = CASE WHEN ?5 = 'pending' THEN 0 ELSE attempts END,
                          last_error = CASE WHEN ?5 = 'pending' THEN NULL ELSE last_error END,
-                         last_seen = ?7, description = ?8
+                         last_seen = ?7, description = ?8,
+                         faces_model = NULL, faces_attempts = 0, faces_error = NULL
                      WHERE id = ?1",
                     params![
                         id,
@@ -987,6 +1022,28 @@ mod tests {
         assert_eq!(row.description, None);
         drop(ix);
         Index::open(&path).unwrap(); // opening again is a no-op
+    }
+
+    #[test]
+    fn upgrades_a_version_2_index_keeping_everything() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA_V1).unwrap();
+            conn.execute_batch(SCHEMA_V2).unwrap();
+            conn.pragma_update(None, "user_version", 2).unwrap();
+            conn.execute(
+                "INSERT INTO files (path, root, size, mtime, status) VALUES ('/p/a.jpg', 'pictures', 100, 5, 'tagged')",
+                [],
+            )
+            .unwrap();
+        }
+        let ix = Index::open(&path).unwrap();
+        // Not read again, but still to be searched for faces.
+        assert!(ix.touch_if_unchanged("/p/a.jpg", 100, 5, 1).unwrap());
+        assert_eq!(ix.counts().unwrap().tagged, 1);
+        assert_eq!(ix.next_face_job(3).unwrap().unwrap().path, "/p/a.jpg");
     }
 
     fn kws(list: &[&str]) -> Vec<String> {

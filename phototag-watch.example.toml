@@ -38,6 +38,15 @@ listen_addr = "0.0.0.0:8081"
 max_attempts = 3                         # per file, before it stays "failed"
 # quiet_hours = ["Mon-Fri 09:00-18:00"]  # no new tagging then (local time); also on the config page
 
+# Find the faces in photos and recognise people who have been named (--serve only).
+# Off by default: the first pass takes up to a second per photo, on the CPU of the
+# machine running phototag-server. There are no pages for naming people yet.
+# [faces]
+# enabled = true
+# auto_threshold = 0.55     # similarity from which a face gets a name without asking
+# suggest_threshold = 0.363 # ... and from which a name is suggested
+# min_face_px = 40          # smaller faces are left out
+
 # Optional: poll an fsfeed server (https://github.com/jamietre/fsfeed) on the
 # machine that owns the photos for what changed, every interval_secs. Useful
 # when the library is mounted over SMB/NFS, where filesystem watching doesn't

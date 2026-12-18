@@ -2,6 +2,7 @@ pub mod backfill;
 pub mod client;
 pub mod config;
 pub mod exif;
+pub mod faces;
 pub mod feed;
 pub mod ignore;
 pub mod index;

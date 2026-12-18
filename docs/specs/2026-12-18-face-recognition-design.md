@@ -95,7 +95,8 @@ groups   (id)                               -- unnamed clusters, rebuilt freely
 
 ## Matching
 
-- **Compare each new face against every named face,** not against one average per person.
+- **Compare each new face against every face named by a person,** not against one average per
+  person, and not against faces matched automatically, so that one mistake can't breed more.
   Children change a lot, and nearest-neighbour matching copes with that better than an
   average does. The score is cosine similarity.
   - **Auto:** best ≥ `auto_threshold` (start 0.55, from the spike), and the best person beats the
@@ -161,9 +162,9 @@ keywords that are already there, including ones written by other tools, are kept
 ## Configuration
 
 - **`[faces]` in the TOML:**
-  - `enabled`;
+  - `enabled` (default false: the first pass is long, and embeddings are biometric data);
   - `auto_threshold`, `suggest_threshold`;
-  - `min_face_px`, `min_score`;
+  - `min_face_px`;
   - `people_root` (default `People`).
 - **The thresholds can also be set from the UI,** like the other overrides.
 - **Server:** nothing to set.
@@ -231,8 +232,9 @@ automatically.
 ## Plan
 
 1. ~~**Quality spike (no UI)**~~: done, see "Spike results".
-2. Server `/faces` and its model packaging.
-3. The index tables, the face pass and matching.
+2. ~~Server `/faces` and its model packaging.~~ Done.
+3. ~~The index tables, the face pass and matching.~~ Done, except for its pause and resume, which
+   come with the UI.
 4. Writing to files and importing existing regions.
 5. The People, Review and Photo-page UI.
 

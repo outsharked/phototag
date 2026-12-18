@@ -63,6 +63,7 @@ async fn main() -> anyhow::Result<()> {
             max_attempts: config.service.max_attempts,
             server_url: config.server_url.clone(),
             quiet_hours: config.service.quiet_hours.clone(),
+            faces: config.faces.clone(),
         };
         let svc = service::Service::new(index, ExifTool::new(), settings, cli.paused);
         if let Some(feed_cfg) = config.service.changes.clone() {
@@ -72,6 +73,9 @@ async fn main() -> anyhow::Result<()> {
         }
         tokio::spawn(svc.clone().run_scheduler());
         tokio::spawn(svc.clone().run_worker());
+        if config.faces.enabled {
+            tokio::spawn(svc.clone().run_face_worker());
+        }
         let app = phototag_watch::web::router(phototag_watch::web::WebState::new(
             svc,
             config.service.cache_dir.clone(),

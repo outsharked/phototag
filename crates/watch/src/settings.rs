@@ -296,6 +296,7 @@ mod tests {
             max_attempts: 3,
             server_url: "http://tagger:8080".into(),
             quiet_hours: Vec::new(),
+            faces: Default::default(),
         }
     }
 

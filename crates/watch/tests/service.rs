@@ -32,6 +32,7 @@ fn service(root: &Path, server_url: String, paused: bool) -> Arc<Service> {
         max_attempts: 2,
         server_url,
         quiet_hours: Vec::new(),
+        faces: Default::default(),
     };
     Service::new(
         Arc::new(Index::open_in_memory().unwrap()),
@@ -328,6 +329,7 @@ async fn a_pause_survives_a_restart_until_resumed() {
         max_attempts: 2,
         server_url: url,
         quiet_hours: Vec::new(),
+        faces: Default::default(),
     };
     let first = Service::new(index.clone(), ExifTool::new(), settings(url.clone()), false);
     first.pause();
@@ -444,6 +446,7 @@ async fn run_now_overrides_quiet_hours_until_they_end_restarts_included() {
         max_attempts: 2,
         server_url: url,
         quiet_hours: vec!["daily 00:00-24:00".parse().unwrap()],
+        faces: Default::default(),
     };
     let now = jiff::Zoned::now().datetime();
 

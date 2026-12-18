@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
-use phototag_common::{TagContext, TagResponse, TranscribeResponse};
+use phototag_common::{FacesResponse, TagContext, TagResponse, TranscribeResponse};
 
 /// phototag-server refused the image itself (HTTP 422, e.g. a format it
 /// can't decode), or a recording has nothing to transcribe. Retrying won't help;
@@ -16,6 +16,18 @@ impl std::fmt::Display for UnprocessableImage {
 }
 
 impl std::error::Error for UnprocessableImage {}
+
+/// phototag-server can't be reached, or is too old to find faces: no fault of the file being sent.
+#[derive(Debug)]
+pub struct ServerUnavailable(pub String);
+
+impl std::fmt::Display for ServerUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "phototag-server can't find faces now: {}", self.0)
+    }
+}
+
+impl std::error::Error for ServerUnavailable {}
 
 #[derive(Clone)]
 pub struct TaggerClient {
@@ -78,6 +90,40 @@ impl TaggerClient {
             .json()
             .await
             .context("parsing phototag-server response")
+    }
+
+    /// The faces in an image. Fails with [`UnprocessableImage`] when the server can't read it, and
+    /// with [`ServerUnavailable`] when the server is what's wrong.
+    pub async fn find_faces(&self, image: Vec<u8>) -> Result<FacesResponse> {
+        use reqwest::StatusCode;
+        let url = format!("{}/faces", self.server_url.trim_end_matches('/'));
+        let response = match self.http.post(&url).body(image).send().await {
+            Ok(r) => r,
+            Err(e) if e.is_connect() => {
+                return Err(ServerUnavailable(format!("{:#}", anyhow::Error::new(e))).into())
+            }
+            Err(e) => return Err(e).with_context(|| format!("POST {url}")),
+        };
+        let status = response.status();
+        if status.is_success() {
+            return response
+                .json()
+                .await
+                .context("parsing phototag-server response");
+        }
+        let body = response.text().await.unwrap_or_default();
+        match status {
+            StatusCode::UNPROCESSABLE_ENTITY | StatusCode::PAYLOAD_TOO_LARGE => {
+                Err(UnprocessableImage(body).into())
+            }
+            StatusCode::NOT_FOUND
+            | StatusCode::BAD_GATEWAY
+            | StatusCode::SERVICE_UNAVAILABLE
+            | StatusCode::GATEWAY_TIMEOUT => {
+                Err(ServerUnavailable(format!("{url} answered {status}")).into())
+            }
+            _ => bail!("phototag-server returned {status}: {body}"),
+        }
     }
 
     /// Sends a 16 kHz mono WAV; returns the subtitles (`srt: None` when there's no speech, or with

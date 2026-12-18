@@ -17,6 +17,7 @@ async fn watcher_tags_a_newly_created_file() {
     let root = tempfile::TempDir::new().unwrap();
     let config = Config {
         service: Default::default(),
+        faces: Default::default(),
         server_url: "unused-in-this-test".into(),
         roots: vec![RootConfig {
             name: "root".into(),
@@ -60,6 +61,7 @@ async fn watcher_with_no_roots_runs_without_panicking_or_erroring() {
 
     let config = Config {
         service: Default::default(),
+        faces: Default::default(),
         server_url: "unused-in-this-test".into(),
         roots: vec![],
         watch: WatchSettings {

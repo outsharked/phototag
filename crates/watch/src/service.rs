@@ -11,9 +11,10 @@ use anyhow::{Context, Result};
 use tokio::sync::Notify;
 use walkdir::WalkDir;
 
-use crate::client::{TaggerClient, UnprocessableImage};
+use crate::client::{ServerUnavailable, TaggerClient, UnprocessableImage};
 use crate::config::{RootConfig, WatchSettings};
 use crate::exif::ExifTool;
+use crate::faces::FaceSettings;
 use crate::ignore::IgnoreRules;
 use crate::index::{now, Counts, Index, ScannedFile};
 use crate::pipeline::{is_phototag_keyword, merge_keywords, parse_rejected, rejected_keyword};
@@ -32,6 +33,7 @@ pub struct RuntimeSettings {
     pub server_url: String,
     /// When the worker starts no new tagging (local time).
     pub quiet_hours: Vec<QuietWindow>,
+    pub faces: FaceSettings,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -124,6 +126,16 @@ pub enum WorkResult {
     Skipped,
 }
 
+/// What the face worker did with one file.
+#[derive(Debug, PartialEq, Eq)]
+pub enum FaceWork {
+    Idle,
+    /// Looked at; this many faces were kept.
+    Found(usize),
+    Skipped,
+    Failed,
+}
+
 pub struct Service {
     pub index: Arc<Index>,
     exif: ExifTool,
@@ -133,6 +145,7 @@ pub struct Service {
     state: Mutex<WorkerState>,
     wake_worker: Notify,
     wake_scanner: Notify,
+    wake_faces: Notify,
     last_scan_id: AtomicI64,
     /// Held across every read-modify-write of a photo's keywords (tagging
     /// and UI edits), so they can't interleave and drop each other's changes.
@@ -178,6 +191,7 @@ impl Service {
             }),
             wake_worker: Notify::new(),
             wake_scanner: Notify::new(),
+            wake_faces: Notify::new(),
             last_scan_id: AtomicI64::new(0),
             write_lock: tokio::sync::Mutex::new(()),
             feed: Mutex::new(None),
@@ -367,6 +381,7 @@ impl Service {
         if let Ok(s) = &result {
             if s.new_or_changed > 0 {
                 self.wake_worker.notify_one();
+                self.wake_faces.notify_one();
             }
         }
         let _ = self
@@ -517,6 +532,7 @@ impl Service {
         }
         if summary.new_or_changed > 0 {
             self.wake_worker.notify_one();
+            self.wake_faces.notify_one();
         }
         Ok(summary)
     }
@@ -550,6 +566,7 @@ impl Service {
         summary.removed += self.index.prune_unseen_under(&dir_str, scan_id)? as u64;
         if summary.new_or_changed > 0 {
             self.wake_worker.notify_one();
+            self.wake_faces.notify_one();
         }
         Ok(summary)
     }
@@ -889,6 +906,77 @@ impl Service {
                     tokio::time::sleep(Duration::from_secs(10)).await;
                 }
             }
+        }
+    }
+
+    /// Looks for faces in the next photo. Fails only when phototag-server or the index is the problem.
+    pub async fn find_faces_in_one(self: &Arc<Self>) -> Result<FaceWork> {
+        let settings = self.settings();
+        let Some(job) = self.index.next_face_job(settings.max_attempts)? else {
+            return Ok(FaceWork::Idle);
+        };
+        let path = Path::new(&job.path);
+        let rules = compile(&settings.watch)?;
+        let ignored = |r: &RootConfig| rules.is_ignored_under(&r.path, path, false);
+        if !settings.watch.is_photo(path) || settings.roots.iter().any(ignored) {
+            self.index.skip_faces(job.id)?;
+            return Ok(FaceWork::Skipped);
+        }
+        let client = TaggerClient::new(settings.server_url.clone());
+        let found = async {
+            let image = tokio::fs::read(path).await.context("reading the photo")?;
+            client.find_faces(image).await
+        };
+        let found = match found.await {
+            Ok(f) => f,
+            Err(e) if e.is::<ServerUnavailable>() => return Err(e),
+            Err(e) => {
+                let unreadable = e.is::<UnprocessableImage>();
+                tracing::warn!(path = job.path, "looking for faces failed: {e:#}");
+                self.index
+                    .faces_failed(job.id, &format!("{e:#}"), unreadable)?;
+                return Ok(if unreadable {
+                    FaceWork::Skipped
+                } else {
+                    FaceWork::Failed
+                });
+            }
+        };
+        let svc = self.clone();
+        let kept = tokio::task::spawn_blocking(move || {
+            svc.index.store_faces(&job, &found, &settings.faces)
+        })
+        .await??;
+        // `None`: the file changed meanwhile and is still queued.
+        Ok(kept.map_or(FaceWork::Skipped, FaceWork::Found))
+    }
+
+    /// The face worker loop: goes through the photos in the background, whatever the quiet hours or
+    /// a pause of the tagging, as it doesn't use the GPU.
+    pub async fn run_face_worker(self: Arc<Self>) {
+        let mut consecutive_failures = 0u32;
+        loop {
+            let wait = match self.find_faces_in_one().await {
+                Ok(FaceWork::Found(_) | FaceWork::Skipped) => {
+                    consecutive_failures = 0;
+                    continue;
+                }
+                Ok(FaceWork::Idle) => 60,
+                Ok(FaceWork::Failed) => {
+                    consecutive_failures += 1;
+                    if consecutive_failures >= 5 {
+                        60
+                    } else {
+                        5
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!("{e:#}");
+                    60
+                }
+            };
+            let wait = Duration::from_secs(wait);
+            let _ = tokio::time::timeout(wait, self.wake_faces.notified()).await;
         }
     }
 

@@ -46,6 +46,7 @@ pub async fn ui_with_server(n: usize, server_url: String) -> Ui {
         max_attempts: 3,
         server_url,
         quiet_hours: Vec::new(),
+        faces: Default::default(),
     };
     let service = Service::new(
         Arc::new(Index::open_in_memory().unwrap()),

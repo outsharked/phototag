@@ -14,6 +14,8 @@ pub struct Config {
     pub watch: WatchSettings,
     #[serde(default)]
     pub service: ServiceSettings,
+    #[serde(default)]
+    pub faces: crate::faces::FaceSettings,
 }
 
 /// Settings for `--serve` (the long-running service with the web UI).
@@ -188,6 +190,10 @@ pub fn load_config(path: &Path) -> Result<Config> {
     if let Err(errors) = config.watch.ignore_rules() {
         bail!("config file {}: {}", path.display(), errors.join("; "));
     }
+    config
+        .faces
+        .validate()
+        .with_context(|| format!("config file {}", path.display()))?;
     Ok(config)
 }
 

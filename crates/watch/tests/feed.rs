@@ -110,6 +110,7 @@ async fn setup(fake: &Fake) -> (tempfile::TempDir, Arc<Service>, Feed) {
         max_attempts: 3,
         server_url: spawn_mock_phototag_server(&["x", "y"]).await,
         quiet_hours: Vec::new(),
+        faces: Default::default(),
     };
     let svc = Service::new(
         Arc::new(Index::open_in_memory().unwrap()),
@@ -269,6 +270,7 @@ async fn cursor_survives_restart() {
             max_attempts: 3,
             server_url: "http://127.0.0.1:9".into(),
             quiet_hours: Vec::new(),
+            faces: Default::default(),
         };
         let svc = Service::new(Arc::new(index), ExifTool::new(), settings, true);
         let cfg = FeedConfig {

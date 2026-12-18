@@ -74,6 +74,7 @@ fn service(root: &Path, server_url: String) -> Arc<Service> {
             max_attempts: 2,
             server_url,
             quiet_hours: Vec::new(),
+            faces: Default::default(),
         },
         false,
     )

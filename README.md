@@ -129,11 +129,17 @@ per file.
 `phototag-server` finds the faces in a photo (`POST /faces` with the image as
 the body). For each one it returns a box, five landmarks, a score and an
 embedding: 128 numbers that are alike for faces of the same person. It
-doesn't know or store names, and `phototag-watch` doesn't use it yet.
+doesn't know or store names.
 
 It runs on the CPU with two small models the binary carries (OpenCV's YuNet
 and SFace): nothing to configure, and no GPU or gateway needed. Embeddings
 are biometric data, so treat the replies accordingly.
+
+With `[faces] enabled = true`, `phototag-watch --serve` goes through the
+library in the background, quiet hours or not, and keeps the faces and their
+embeddings in its index. It matches them against faces that have been named,
+and groups the ones it doesn't know. This is unfinished: there are no pages
+for naming people yet, and names aren't written to the files.
 
 ## Running `phototag-watch`
 Copy `phototag-watch.example.toml`, fill in real paths and your
