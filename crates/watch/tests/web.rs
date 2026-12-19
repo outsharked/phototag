@@ -979,3 +979,42 @@ async fn faces_are_turned_on_and_paused_from_the_ui() {
     ui.post("/faces/resume", &[]).await;
     assert!(!ui.service.faces_state().0);
 }
+
+#[tokio::test]
+async fn a_photo_being_tagged_holds_up_no_other() {
+    let ui = faces_ui().await;
+    let (a, b) = (
+        photo_with_faces(&ui, "a.jpg"),
+        photo_with_faces(&ui, "b.jpg"),
+    );
+    // From here on the tagger accepts the request and never answers.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut s = ui.service.settings();
+    s.server_url = format!("http://{}", listener.local_addr().unwrap());
+    ui.service.save_settings(s).unwrap();
+    let svc = ui.service.clone();
+    let worker = tokio::spawn(async move { svc.work_one().await });
+    let _held = listener.accept().await.unwrap();
+    let busy = ui.service.status().unwrap().current.unwrap().id;
+    let (tagging, other) = if busy == a.0 { (a, b) } else { (b, a) };
+
+    let soon = Duration::from_secs(10);
+    ui.service.index.name_faces(&other.1[..1], "Anna").unwrap();
+    let wrote = tokio::time::timeout(soon, ui.service.write_names_to_one()).await;
+    assert_eq!(wrote.expect("held up").unwrap(), NameWork::Written);
+    let added = tokio::time::timeout(soon, ui.service.add_keyword(other.0, "moon")).await;
+    added.expect("held up").unwrap();
+
+    // The one being tagged has to wait, which the background work doesn't do.
+    ui.service
+        .index
+        .name_faces(&tagging.1[..1], "Beth")
+        .unwrap();
+    let wrote = tokio::time::timeout(soon, ui.service.write_names_to_one()).await;
+    assert_eq!(wrote.expect("held up").unwrap(), NameWork::Busy);
+    worker.abort();
+    let _ = worker.await;
+    write_names(&ui).await;
+    let file = ui.service.index.file(tagging.0).unwrap().unwrap();
+    assert!(file.keywords.iter().any(|k| k.keyword == "Beth"));
+}

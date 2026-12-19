@@ -118,7 +118,7 @@ async fn settle(svc: &Arc<Service>) {
     svc.scan_all().await.unwrap();
     for _ in 0..50 {
         match svc.write_names_to_one().await.unwrap() {
-            NameWork::Idle => {}
+            NameWork::Idle | NameWork::Busy => {}
             NameWork::Failed => panic!("writing names failed"),
             _ => continue,
         }

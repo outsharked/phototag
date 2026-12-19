@@ -2,6 +2,7 @@
 //! in step with the photo roots, and a worker that tags pending files one at
 //! a time. The web UI reads [`Service::status`] and calls the control methods.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -147,7 +148,32 @@ pub enum NameWork {
     Written,
     /// The file isn't what the index knows: nothing was written.
     Changed,
+    /// The photo is being tagged or edited: later.
+    Busy,
     Failed,
+}
+
+/// A lock for each file, as tagging keeps one for as long as the model takes: the other photos
+/// shouldn't have to wait for that.
+#[derive(Default)]
+struct FileLocks(Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>);
+
+impl FileLocks {
+    fn of(&self, path: &Path) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.0.lock().unwrap();
+        // Those nobody holds or waits for.
+        locks.retain(|_, l| Arc::strong_count(l) > 1);
+        locks.entry(path.to_path_buf()).or_default().clone()
+    }
+
+    async fn lock(&self, path: &Path) -> tokio::sync::OwnedMutexGuard<()> {
+        self.of(path).lock_owned().await
+    }
+
+    /// `None` if somebody has it.
+    fn try_lock(&self, path: &Path) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        self.of(path).try_lock_owned().ok()
+    }
 }
 
 pub struct Service {
@@ -165,9 +191,9 @@ pub struct Service {
     /// Held while matching or grouping all faces, which are slow and shouldn't overlap.
     match_lock: tokio::sync::Mutex<()>,
     last_scan_id: AtomicI64,
-    /// Held across every read-modify-write of a photo's keywords (tagging
+    /// Held across every read-modify-write of a photo's metadata (tagging, names
     /// and UI edits), so they can't interleave and drop each other's changes.
-    write_lock: tokio::sync::Mutex<()>,
+    write_locks: FileLocks,
     feed: Mutex<Option<crate::feed::FeedStatus>>,
 }
 
@@ -218,7 +244,7 @@ impl Service {
             rematch_wanted: AtomicBool::new(false),
             match_lock: tokio::sync::Mutex::new(()),
             last_scan_id: AtomicI64::new(0),
-            write_lock: tokio::sync::Mutex::new(()),
+            write_locks: FileLocks::default(),
             feed: Mutex::new(None),
         })
     }
@@ -720,7 +746,7 @@ impl Service {
         match &t.srt {
             Some(srt) => {
                 // Under the lock keyword edits use, like every write next to the photos.
-                let _guard = self.write_lock.lock().await;
+                let _guard = self.write_locks.lock(path).await;
                 let written = crate::media::write_sidecar(path, srt).await?;
                 // One appeared in the meantime: it wins, and its words are what's searched.
                 let words = if written {
@@ -760,7 +786,7 @@ impl Service {
 
     async fn tag_file(&self, id: i64, path: &Path, client: &TaggerClient) -> Result<()> {
         let started = Instant::now();
-        let _guard = self.write_lock.lock().await;
+        let _guard = self.write_locks.lock(path).await;
         let meta = self.exif.read_meta(path).await?;
         let ctx = TagContext {
             folder: self.folder_of(path),
@@ -891,7 +917,7 @@ impl Service {
     ) -> Result<()> {
         let file = self.index.file(id)?.context("no such file")?;
         let path = PathBuf::from(&file.path);
-        let _guard = self.write_lock.lock().await;
+        let _guard = self.write_locks.lock(&path).await;
         let mut keywords = self.exif.read_keywords(&path).await?;
         change(&mut keywords);
         self.exif.write_keywords(&path, &keywords).await?;
@@ -1007,6 +1033,9 @@ impl Service {
         let Some(job) = self.index.next_names_job(settings.max_attempts, None)? else {
             return Ok(NameWork::Idle);
         };
+        let Some(_guard) = self.write_locks.try_lock(Path::new(&job.file.path)) else {
+            return Ok(NameWork::Busy);
+        };
         match self.write_names(&job, &settings).await {
             Ok(work) => Ok(work),
             Err(e) => {
@@ -1017,6 +1046,7 @@ impl Service {
         }
     }
 
+    /// With the file's lock held.
     async fn write_names(&self, job: &NamesJob, settings: &RuntimeSettings) -> Result<NameWork> {
         let (id, path) = (job.file.id, Path::new(&job.file.path));
         let rules = compile(&settings.watch)?;
@@ -1024,7 +1054,6 @@ impl Service {
         if settings.roots.iter().any(ignored) {
             anyhow::bail!("the file is ignored now");
         }
-        let _guard = self.write_lock.lock().await;
         let (size, mtime) = stat(path)?;
         if !job.file.is_current(size, mtime) {
             // Tagged meanwhile, or changed by someone else: then it's read again before anything
@@ -1059,6 +1088,7 @@ impl Service {
             let Some(job) = self.index.next_names_job(i64::MAX, Some(file))? else {
                 return Ok(());
             };
+            let _guard = self.write_locks.lock(Path::new(&job.file.path)).await;
             if let Err(e) = self.write_names(&job, &settings).await {
                 self.index.names_failed(file, &format!("{e:#}"))?;
                 return Err(e);
@@ -1142,7 +1172,7 @@ impl Service {
             self.rematch_if_wanted().await;
             if names_after.is_none_or(|t| t <= std::time::Instant::now()) {
                 match self.write_names_to_one().await {
-                    Ok(NameWork::Idle) => {}
+                    Ok(NameWork::Idle | NameWork::Busy) => {}
                     Ok(NameWork::Failed) => {
                         // Several in a row: the photos are probably out of reach for now. Don't
                         // use up everyone's attempts.
