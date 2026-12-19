@@ -6,7 +6,7 @@
 <div id="faces" class="card" hx-swap-oob="true">
   <h2 style="margin-top:0">People</h2>
   {% if let Some(e) = error %}<p class="bad">{{ e }}</p>{% endif %}
-  <datalist id="names">{% for n in names %}<option value="{{ n }}"></option>{% endfor %}</datalist>
+  <datalist id="names">{% for n in names %}<option value="{{ n.name }}"{% if let Some(c) = n.cover %} data-face="{{ c }}"{% endif %}></option>{% endfor %}</datalist>
   {% for f in faces %}
   <div class="photo-face">
     <img class="face-img" src="/face/{{ f.id }}" alt="face">

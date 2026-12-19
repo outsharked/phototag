@@ -2,7 +2,7 @@
 {% block title %}{{ name }}{% endblock %}
 {% block content %}
 <h1 class="path">{{ path }}</h1>
-<div style="display:grid; grid-template-columns:minmax(0,3fr) minmax(280px,2fr); gap:1.2rem; align-items:start">
+<div class="photo-page">
   <div class="card" style="padding:.5rem">
     <div class="photo-frame">
       <a href="/preview/{{ id }}"><img src="/preview/{{ id }}" alt="{{ name }}" style="width:100%; display:block; border-radius:4px"></a>

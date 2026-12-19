@@ -1,0 +1,2 @@
+{% macro act(url, text, class) %}<button type="button" class="{{ class }}" hx-post="{{ url }}" hx-target="closest .jobs" hx-swap="outerHTML">{{ text }}</button>{% endmacro %}
+{% macro bar(width, label) %}<div class="bar" role="progressbar" aria-label="{{ label }}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ width }}"><div style="width:{{ width }}%"></div></div>{% endmacro %}

@@ -120,15 +120,59 @@ async fn dashboard_shows_counts_and_activity() {
     let (status, body) = ui.get("/").await;
     assert_eq!(status, 200);
     assert!(body.contains("Dashboard"));
+    assert!(body.contains("1 tagged · 2 to do"), "{body}");
+    assert!(body.contains("33%") && body.contains("3 files"), "{body}");
+    let (_, events) = ui.get("/fragments/events").await;
+    let name = ui.service.index.recent_tagged(0, 1).unwrap().items[0]
+        .path
+        .rsplit('/')
+        .next()
+        .unwrap()
+        .to_string();
+    for list in [&body, &events] {
+        assert!(
+            list.contains(&format!(">{name}</a> tagged")),
+            "which file it was: {list}"
+        );
+        assert!(!list.contains(" ms<"), "{list}");
+    }
+}
+
+#[tokio::test]
+async fn every_page_shows_what_goes_on_in_the_background() {
+    let ui = faces_ui().await;
+    for page in ["/", "/people", "/config", "/history", "/search", "/review"] {
+        let (_, body) = ui.get(page).await;
+        assert!(body.contains(r#"hx-get="/fragments/activity""#), "{page}");
+    }
+    let (status, body) = ui.get("/fragments/activity").await;
+    assert_eq!(status, 200);
     assert!(
-        body.contains(r#"<div class="n">1</div><div class="l">tagged</div>"#),
+        body.contains("Tagging 0%") && body.contains("Faces up to date"),
         "{body}"
     );
-    assert!(body.contains(r#"<div class="n">2</div><div class="l">to do</div>"#));
-    assert!(body.contains("33% of 3 files done"));
+    assert!(body.contains(">3 to name</a>"), "{body}");
+    ui.post("/faces/pause", &[]).await;
+    ui.post("/pause", &[]).await;
+    let (_, body) = ui.get("/fragments/activity").await;
     assert!(
-        body.contains(">tagged</a>"),
-        "activity log links the tagged file"
+        body.contains("Tagging paused") && body.contains("Faces paused"),
+        "{body}"
+    );
+    // Each button says what it's for.
+    assert!(
+        body.contains(">Resume tagging<") && body.contains(">Resume faces<"),
+        "{body}"
+    );
+
+    // With faces off, only the tagging is there.
+    let mut s = ui.service.settings();
+    s.faces.enabled = false;
+    ui.service.save_settings(s).unwrap();
+    let (_, body) = ui.get("/fragments/activity").await;
+    assert!(
+        !body.contains("Faces") && !body.contains("to name"),
+        "{body}"
     );
 }
 
@@ -209,12 +253,12 @@ async fn status_shows_a_thumbnail_of_the_photo_being_tagged() {
     let mut body = String::new();
     for _ in 0..50 {
         body = ui.get("/fragments/status").await.1;
-        if body.contains("Tagging") {
+        if body.contains("Now:") {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(body.contains("Tagging"), "{body}");
+    assert!(body.contains("Now:"), "{body}");
     let id = ui.service.status().unwrap().current.unwrap().id;
     assert!(
         body.contains(&format!(r#"<img src="/thumb/{id}""#)),
@@ -497,8 +541,7 @@ async fn config_page_validates_and_keeps_input() {
     let ui = ui(1).await;
     let (status, page) = ui.get("/config").await;
     assert_eq!(status, 200);
-    assert!(page.contains("from the config file"));
-    assert!(!page.contains("changed here"));
+    assert!(!page.contains(r#"class="changed""#));
     // The mock server has no /config.
     assert!(page.contains("Can't reach phototag-server"));
 
@@ -528,7 +571,7 @@ async fn config_change_of_root_is_scanned_and_reset_restores() {
     let roots = format!("scans = {}", other.path().display());
     let (_, page) = ui.post("/config", &config_form(&roots, &url)).await;
     assert!(page.contains("Saved."), "{page}");
-    assert!(page.contains("changed here"));
+    assert!(page.contains("/config/reset/roots"), "{page}");
 
     // The scheduler rescans: the new root's file arrives, the old root's leave.
     let mut ok = false;
@@ -544,8 +587,33 @@ async fn config_change_of_root_is_scanned_and_reset_restores() {
 
     let (_, page) = ui.post("/config/reset", &[]).await;
     assert!(page.contains("Back to the config file"));
-    assert!(!page.contains("changed here"));
+    assert!(!page.contains(r#"class="changed""#));
     assert_eq!(ui.service.settings().roots[0].name, "pictures");
+}
+
+#[tokio::test]
+async fn one_setting_is_reset_and_the_others_are_left() {
+    let ui = ui(1).await;
+    let roots = format!("pictures = {}", ui._dir.path().display());
+    let url = ui.service.settings().server_url;
+    let mut form = config_form(&roots, &url);
+    form.retain(|f| f.0 != "max_attempts");
+    form.extend([("max_attempts", "7"), ("quiet_hours", "daily 01:00-02:00")]);
+    ui.post("/config", &form).await;
+
+    // Typed, but not saved.
+    form.retain(|f| f.0 != "extensions");
+    form.push(("extensions", "jpg, webp"));
+    let (status, page) = ui.post("/config/reset/quiet_hours", &form).await;
+    assert_eq!(status, 200);
+    let s = ui.service.settings();
+    assert!(s.quiet_hours.is_empty());
+    assert_eq!(s.max_attempts, 7, "left as it was");
+    assert_eq!(s.watch.extensions, ["jpg", "png"], "not saved");
+    assert!(page.contains(r#"value="jpg, webp""#), "{page}");
+    assert!(!page.contains("/config/reset/quiet_hours"), "{page}");
+    assert!(page.contains("/config/reset/max_attempts"), "{page}");
+    assert_eq!(ui.post("/config/reset/nothing", &form).await.0, 404);
 }
 
 #[tokio::test]
@@ -640,7 +708,10 @@ async fn a_group_is_named_from_the_people_page() {
     let ui = faces_ui().await;
     let (status, body) = ui.get("/people").await;
     assert_eq!(status, 200);
-    assert!(body.contains("Who are they? (3 groups)"), "{body}");
+    assert!(
+        body.contains(r#"<span id="group-total">3</span> groups"#),
+        "{body}"
+    );
     let (_, a) = photo_with_faces(&ui, "a.jpg");
     let (_, b) = photo_with_faces(&ui, "b.jpg");
 
@@ -661,11 +732,24 @@ async fn a_group_is_named_from_the_people_page() {
     // Its group is gone, so that ends up on the People page.
     assert_eq!(status, 200);
     assert!(body.contains("<strong>Anna</strong>"), "{body}");
-    assert!(body.contains("Who are they? (2 groups)"));
+    assert!(body.contains(r#"<span id="group-total">2</span> groups"#));
     assert!(
-        body.contains(r#"<option value="Anna">"#),
-        "offered for the next one"
+        body.contains(r#"<option value="Anna" data-face=""#),
+        "offered for the next one, with a face"
     );
+
+    // The page's script stays where it is, and gets no new page.
+    let beth = a[1].to_string();
+    let r = ui
+        .http
+        .post(format!("{}/faces/name", ui.url))
+        .header("x-in-place", "1")
+        .body(format!("face={beth}&name=Beth"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 204);
+    assert!(ui.service.index.people().unwrap().len() == 2);
 
     write_names(&ui).await;
     assert_eq!(
@@ -868,7 +952,7 @@ async fn faces_are_turned_on_and_paused_from_the_ui() {
     let ui = ui(1).await;
     let (_, body) = ui.get("/people").await;
     assert!(body.contains("It's off."), "{body}");
-    assert!(!ui.get("/").await.1.contains("Faces:"));
+    assert!(!ui.get("/").await.1.contains("Faces"));
     let roots = format!("pictures = {}", ui._dir.path().display());
     let mut form = config_form(&roots, "http://tagger:8080");
     form.extend([
@@ -888,9 +972,9 @@ async fn faces_are_turned_on_and_paused_from_the_ui() {
     assert!(faces.enabled);
     assert_eq!((faces.auto_threshold, faces.suggest_threshold), (0.6, 0.4));
 
-    assert!(ui.get("/").await.1.contains("looked at 0 of 1 photos"));
+    assert!(ui.get("/").await.1.contains("Looked at 0 of 1 photos"));
     let (_, body) = ui.post("/faces/pause", &[]).await;
-    assert!(body.contains("Resume"), "{body}");
+    assert!(body.contains("Resume faces"), "{body}");
     assert!(ui.service.faces_state().0);
     ui.post("/faces/resume", &[]).await;
     assert!(!ui.service.faces_state().0);

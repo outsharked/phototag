@@ -122,15 +122,20 @@ impl Index {
             .optional()?)
     }
 
-    /// Groups of two or more unnamed faces, largest first.
-    pub fn groups(&self, page: i64, per_page: i64) -> Result<Page<GroupRow>> {
-        let conn = self.conn();
-        let total = conn.query_row(
+    /// How many groups of two or more unnamed faces there are.
+    pub fn group_count(&self) -> Result<i64> {
+        Ok(self.conn().query_row(
             "SELECT count(*) FROM (SELECT 1 FROM faces WHERE group_id IS NOT NULL
                  GROUP BY group_id HAVING count(*) > 1)",
             [],
             |r| r.get(0),
-        )?;
+        )?)
+    }
+
+    /// Groups of two or more unnamed faces, largest first.
+    pub fn groups(&self, page: i64, per_page: i64) -> Result<Page<GroupRow>> {
+        let total = self.group_count()?;
+        let conn = self.conn();
         let items = conn
             .prepare_cached(
                 "SELECT group_id, group_concat(id) FROM

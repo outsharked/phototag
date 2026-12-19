@@ -1,77 +1,112 @@
 {% extends "base.html" %}
+{% import "config_macros.html" as c %}
 {% block title %}Config{% endblock %}
 {% block content %}
 <h1>Config</h1>
 {% if !errors.is_empty() %}
-<div class="card bad"><strong>Not saved:</strong><ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul></div>
+<div class="card bad" role="alert"><strong>Not saved:</strong><ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul></div>
 {% endif %}
-{% if let Some(m) = message %}<div class="card">{{ m }}</div>{% endif %}
-<form method="post" action="/config" class="card">
-  <table>
-    <tr>
-      <th style="width:12rem">Library roots<div class="muted">{{ src.roots }}</div></th>
-      <td><textarea name="roots" rows="4" style="width:100%; font:13px ui-monospace, monospace">{{ form.roots }}</textarea>
-        <div class="muted">One per line: <code>name = /absolute/path</code>. Changing roots starts a scan; files under a removed root leave the index (the files themselves are untouched).</div></td>
-    </tr>
-    <tr>
-      <th>File extensions<div class="muted">{{ src.extensions }}</div></th>
-      <td><input type="text" name="extensions" value="{{ form.extensions }}" style="width:100%"></td>
-    </tr>
-    <tr>
-      <th>Video and audio<div class="muted">{{ src.media_extensions }}</div></th>
-      <td><input type="text" name="media_extensions" value="{{ form.media_extensions }}" style="width:100%">
-        <div class="muted">Transcribed into a <code>.srt</code> file next to each one (never replacing one already there). Leave empty to turn transcription off.</div></td>
-    </tr>
-    <tr>
-      <th>Ignore<div class="muted">{{ src.ignore }}</div></th>
-      <td><textarea name="ignore" rows="6" style="width:100%; font:13px ui-monospace, monospace" placeholder="/backups/">{{ form.ignore }}</textarea>
-        <div class="muted">What to leave alone, one <code>.gitignore</code>-style pattern per line, relative to each root: <code>/backups/</code> is that folder at the top of a root, <code>Screenshots/</code> a folder of that name anywhere, <code>*.png</code> any PNG. Ignored files leave the index; the files themselves are untouched.</div></td>
-    </tr>
-    <tr>
-      <th>Scan every<div class="muted">{{ src.scan_interval }}</div></th>
-      <td><input type="number" name="scan_interval_hours" value="{{ form.scan_interval_hours }}" step="any" min="0.1" style="width:7rem"> hours</td>
-    </tr>
-    <tr>
-      <th>Attempts per file<div class="muted">{{ src.max_attempts }}</div></th>
-      <td><input type="number" name="max_attempts" value="{{ form.max_attempts }}" min="1" max="20" style="width:7rem">
-        <span class="muted">before a file stays failed until retried by hand</span></td>
-    </tr>
-    <tr>
-      <th>Quiet hours<div class="muted">{{ src.quiet_hours }}</div></th>
-      <td><textarea name="quiet_hours" rows="3" style="width:100%; font:13px ui-monospace, monospace" placeholder="Mon-Fri 09:00-18:00">{{ form.quiet_hours }}</textarea>
-        <div class="muted">No new tagging in these times, so the GPU stays quiet. One per line: days, then a time range, e.g. <code>Mon-Fri 09:00-18:00</code>, <code>Sat,Sun 10:00-12:00</code>, <code>daily 23:00-07:00</code> (an end before the start runs past midnight). Days can also be <code>weekdays</code> or <code>weekends</code>. The service's clock: {{ local_time }}.</div></td>
-    </tr>
-    <tr>
-      <th>People<div class="muted">{{ src.faces }}</div></th>
-      <td><label><input type="checkbox" name="faces_enabled" {% if form.faces_enabled.is_some() %}checked{% endif %}> Find faces, recognise people you've named, and write their names into the photos</label>
-        <div class="row" style="margin-top:.5rem">
-          <label>Name without asking from <input type="text" inputmode="decimal" name="faces_auto_threshold" value="{{ form.faces_auto_threshold }}" style="width:5rem"></label>
-          <label>Suggest from <input type="text" inputmode="decimal" name="faces_suggest_threshold" value="{{ form.faces_suggest_threshold }}" style="width:5rem"></label>
+{% if let Some(m) = message %}<div class="card good" role="status">{{ m }}</div>{% endif %}
+<p class="muted">Settings come from the config file, unless marked as changed here.</p>
+<form method="post" action="/config" id="config">
+  {# Enter in a field presses the form's first button: make that Save, not a Reset. #}
+  <button type="submit" hidden>Save</button>
+
+  <section class="card" id="library">
+    <h2>Library</h2>
+    <div class="field">
+      <div><label for="roots">Folders</label>{% call c::changed("roots", changed.roots) %}{% endcall %}</div>
+      <div><textarea id="roots" name="roots" rows="3">{{ form.roots }}</textarea>
+        <p class="help">One per line: <code>name = /absolute/path</code>. Changing them starts a scan; files under a folder you take out leave the index (the files themselves are untouched).</p></div>
+    </div>
+    <div class="field">
+      <div><label for="ignore">Leave alone</label>{% call c::changed("ignore", changed.ignore) %}{% endcall %}</div>
+      <div><textarea id="ignore" name="ignore" rows="8" placeholder="/backups/">{{ form.ignore }}</textarea>
+        <p class="help">One <code>.gitignore</code>-style pattern per line. Ignored files leave the index; the files themselves are untouched.</p>
+        <details class="help"><summary>Examples</summary>
+          <ul><li><code>/backups/</code> that folder at the top of a library folder</li><li><code>Screenshots/</code> a folder of that name anywhere</li><li><code>*.png</code> any PNG</li></ul></details></div>
+    </div>
+  </section>
+
+  <section class="card" id="schedule">
+    <h2>Schedule</h2>
+    <div class="field">
+      <div><label for="quiet_hours">Quiet hours</label>{% call c::changed("quiet_hours", changed.quiet_hours) %}{% endcall %}</div>
+      <div><textarea id="quiet_hours" name="quiet_hours" rows="2" placeholder="Mon-Fri 09:00-18:00">{{ form.quiet_hours }}</textarea>
+        <p class="help">No new tagging in these times, so the GPU stays quiet. One per line: days, then a time range. The service's clock: {{ local_time }}.</p>
+        <details class="help"><summary>Examples</summary>
+          <ul><li><code>Mon-Fri 09:00-18:00</code></li><li><code>Sat,Sun 10:00-12:00</code></li><li><code>daily 23:00-07:00</code> runs past midnight</li><li>Days can also be <code>weekdays</code> or <code>weekends</code></li></ul></details></div>
+    </div>
+    <div class="field">
+      <div><label for="scan_interval_hours">Scan the library every</label>{% call c::changed("scan_interval", changed.scan_interval) %}{% endcall %}</div>
+      <div><input type="number" id="scan_interval_hours" name="scan_interval_hours" value="{{ form.scan_interval_hours }}" step="any" min="0.1"> hours</div>
+    </div>
+  </section>
+
+  <section class="card" id="people">
+    <h2>People</h2>
+    <div class="field">
+      <div><span class="label">Faces</span>{% call c::changed("faces", changed.faces) %}{% endcall %}</div>
+      <div><label class="check"><input type="checkbox" name="faces_enabled" {% if form.faces_enabled.is_some() %}checked{% endif %}> <span>Find faces, recognise people you've named, and write their names into the photos</span></label></div>
+    </div>
+    <div class="field" id="strictness" hidden>
+      <div><span class="label">Matching</span></div>
+      <div role="radiogroup" aria-label="Matching">
+        <label class="check"><input type="radio" name="strictness" data-auto="0.65" data-suggest="0.42"> <span><strong>Careful</strong> <span class="muted">names fewer people by itself, and asks less often about doubtful ones</span></span></label>
+        <label class="check"><input type="radio" name="strictness" data-auto="0.55" data-suggest="0.363"> <span><strong>Balanced</strong> <span class="muted">the default</span></span></label>
+        <label class="check"><input type="radio" name="strictness" data-auto="0.65" data-suggest="0.363"> <span><strong>Ask me more</strong> <span class="muted">names only clear matches by itself, and asks about the rest</span></span></label>
+        <label class="check"><input type="radio" name="strictness" data-custom> <span><strong>Custom</strong> <span class="muted">the numbers under Advanced</span></span></label>
+        <p class="help">Names already given by you stay.</p>
+      </div>
+    </div>
+  </section>
+
+  <details class="card" id="advanced"{% if !errors.is_empty() %} open{% endif %}>
+    <summary><h2>Advanced</h2>{% if changed.extensions || changed.media_extensions || changed.max_attempts || changed.server_url %} <span class="changed">some changed here</span>{% endif %}</summary>
+    <div class="field">
+      <div><label for="faces_auto_threshold">Face matching numbers</label></div>
+      <div><div class="row">
+          <label>Name without asking from <input type="text" inputmode="decimal" class="short" id="faces_auto_threshold" name="faces_auto_threshold" value="{{ form.faces_auto_threshold }}"></label>
+          <label>Suggest from <input type="text" inputmode="decimal" class="short" name="faces_suggest_threshold" value="{{ form.faces_suggest_threshold }}"></label>
         </div>
-        <div class="muted">How alike two faces must be, from 0 to 1. Higher means fewer mistakes and more to name by hand. Names already given stay.</div></td>
-    </tr>
-    <tr>
-      <th>phototag-server URL<div class="muted">{{ src.server_url }}</div></th>
-      <td><input type="text" name="server_url" value="{{ form.server_url }}" style="width:100%"></td>
-    </tr>
-  </table>
-  <div class="row" style="margin-top:1rem">
+        <p class="help">How alike two faces must be, from 0 to 1. Higher means fewer mistakes and more to name by hand.</p></div>
+    </div>
+    <div class="field">
+      <div><label for="extensions">Photo file types</label>{% call c::changed("extensions", changed.extensions) %}{% endcall %}</div>
+      <div><input type="text" id="extensions" name="extensions" value="{{ form.extensions }}"></div>
+    </div>
+    <div class="field">
+      <div><label for="media_extensions">Video and audio file types</label>{% call c::changed("media_extensions", changed.media_extensions) %}{% endcall %}</div>
+      <div><input type="text" id="media_extensions" name="media_extensions" value="{{ form.media_extensions }}">
+        <p class="help">Transcribed into a <code>.srt</code> file next to each one (never replacing one already there). Leave empty to turn transcription off.</p></div>
+    </div>
+    <div class="field">
+      <div><label for="max_attempts">Attempts per file</label>{% call c::changed("max_attempts", changed.max_attempts) %}{% endcall %}</div>
+      <div><input type="number" id="max_attempts" name="max_attempts" value="{{ form.max_attempts }}" min="1" max="20"> <span class="muted">before a file stays failed until retried by hand</span></div>
+    </div>
+    <div class="field">
+      <div><label for="server_url">phototag-server address</label>{% call c::changed("server_url", changed.server_url) %}{% endcall %}</div>
+      <div><input type="text" id="server_url" name="server_url" value="{{ form.server_url }}"></div>
+    </div>
+  </details>
+
+  <div class="savebar">
     <button class="primary" type="submit">Save</button>
-    {% if has_overrides %}<button type="submit" formaction="/config/reset">Reset all to the config file</button>{% endif %}
+    <span class="muted" id="unsaved" role="status"></span>
+    {% if has_overrides %}<button type="submit" class="end" formaction="/config/reset" formnovalidate data-confirm="Put every setting back to what the config file says?">Reset all to the config file</button>{% endif %}
   </div>
 </form>
-<div class="card">
-  <h2 style="margin-top:0">phototag-server</h2>
+
+<section class="card">
+  <h2>phototag-server</h2>
   {% match server %}
   {% when Ok(info) %}
-  <table>
-    <tr><th style="width:12rem">Model</th><td><code>{{ info.model }}</code></td></tr>
-    <tr><th>Longest edge sent</th><td>{% if info.max_edge == 0 %}original size{% else %}{{ info.max_edge }} px{% endif %}</td></tr>
-    <tr><th>Prompt</th><td>{{ info.prompt }}</td></tr>
-  </table>
-  <p class="muted">Set in phototag-server's environment; read-only here.</p>
+  <div class="field"><div>Model</div><div><code>{{ info.model }}</code></div></div>
+  <div class="field"><div>Longest edge sent</div><div>{% if info.max_edge == 0 %}original size{% else %}{{ info.max_edge }} px{% endif %}</div></div>
+  <div class="field"><div>Prompt</div><div><details><summary>Show</summary><p>{{ info.prompt }}</p></details></div></div>
+  <p class="help">Set in phototag-server's environment; read-only here.</p>
   {% when Err(e) %}
   <p class="bad">Can't reach phototag-server: {{ e }}</p>
   {% endmatch %}
-</div>
+</section>
 {% endblock %}

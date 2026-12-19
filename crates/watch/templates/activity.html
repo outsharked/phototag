@@ -1,0 +1,13 @@
+<span id="activity-line" hx-swap-oob="innerHTML">
+  <span class="what"><span class="dot {{ s.dot }}"></span>{{ s.line }}</span>
+  {% if f.enabled %}<span class="what"><span class="dot {{ f.dot }}"></span>{{ f.line }}</span>{% endif %}
+  {% if s.feed_error.is_some() %}<span class="what"><span class="dot bad"></span>Change feed error</span>
+  {% else if s.scan_running %}<span class="what"><span class="dot on"></span>Scanning library</span>{% endif %}
+</span>
+<span id="activity-needs" hx-swap-oob="innerHTML">
+  {% if f.enabled %}
+  {% if f.groups.0 > 0 %}<a href="/people#groups">{{ f.groups }} to name</a>{% endif %}
+  {% if f.to_review.0 > 0 %}<a href="/review">{{ f.to_review }} to review</a>{% endif %}
+  {% endif %}
+</span>
+<div id="activity-panel" hx-swap-oob="innerHTML">{% include "jobs.html" %}</div>

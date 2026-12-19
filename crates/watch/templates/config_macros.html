@@ -1,0 +1,1 @@
+{% macro changed(field, is) %}{% if is %}<span class="changed">changed here <button type="submit" class="link" formaction="/config/reset/{{ field }}" formnovalidate>Reset</button></span>{% endif %}{% endmacro %}

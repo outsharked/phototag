@@ -9,7 +9,7 @@
 {% if tab == "failures" %}
 <div class="card">
 {% if failures.is_empty() %}<p class="muted">No failures.</p>{% else %}
-<table>
+<div class="scroll"><table>
   <tr><th>File</th><th>Status</th><th>Attempts</th><th>Last try</th><th>Error</th><th></th></tr>
   {% for f in failures %}
   <tr id="f{{ f.id }}">
@@ -21,7 +21,7 @@
     <td><button hx-post="/retry/{{ f.id }}" hx-target="#f{{ f.id }}" hx-swap="outerHTML">Retry</button></td>
   </tr>
   {% endfor %}
-</table>
+</table></div>
 {% endif %}
 {% include "pager.html" %}
 </div>

@@ -1,4 +1,4 @@
-{% macro names(list) %}<datalist id="names">{% for n in list %}<option value="{{ n }}"></option>{% endfor %}</datalist>{% endmacro %}
+{% macro names(list) %}<datalist id="names">{% for n in list %}<option value="{{ n.name }}"{% if let Some(c) = n.cover %} data-face="{{ c }}"{% endif %}></option>{% endfor %}</datalist>{% endmacro %}
 {% macro grid(faces, ticked) %}
 <div class="faces-grid">
   {% for f in faces %}

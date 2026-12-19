@@ -181,6 +181,54 @@ impl SettingsForm {
 
     /// Checks the form and builds the settings it describes (on top of
     /// `base` for anything the form doesn't cover). Returns every problem.
+    /// Puts `field` back to what `base` has, in this form and in `s`. False if there's no such
+    /// field.
+    pub fn reset(&mut self, field: &str, base: &RuntimeSettings, s: &mut RuntimeSettings) -> bool {
+        let b = SettingsForm::from_settings(base);
+        match field {
+            "roots" => {
+                s.roots = base.roots.clone();
+                self.roots = b.roots;
+            }
+            "extensions" => {
+                s.watch.extensions = base.watch.extensions.clone();
+                self.extensions = b.extensions;
+            }
+            "media_extensions" => {
+                s.watch.media_extensions = base.watch.media_extensions.clone();
+                self.media_extensions = b.media_extensions;
+            }
+            "ignore" => {
+                s.watch.ignore = base.watch.ignore.clone();
+                self.ignore = b.ignore;
+            }
+            "scan_interval" => {
+                s.scan_interval = base.scan_interval;
+                self.scan_interval_hours = b.scan_interval_hours;
+            }
+            "max_attempts" => {
+                s.max_attempts = base.max_attempts;
+                self.max_attempts = b.max_attempts;
+            }
+            "server_url" => {
+                s.server_url = base.server_url.clone();
+                self.server_url = b.server_url;
+            }
+            "quiet_hours" => {
+                s.quiet_hours = base.quiet_hours.clone();
+                self.quiet_hours = b.quiet_hours;
+            }
+            "faces" => {
+                s.faces = base.faces.clone();
+                self.faces_enabled = b.faces_enabled;
+                self.faces_auto_threshold = b.faces_auto_threshold;
+                self.faces_suggest_threshold = b.faces_suggest_threshold;
+            }
+            _ => return false,
+        }
+        true
+    }
+
     pub fn validate(&self, base: &RuntimeSettings) -> Result<RuntimeSettings, Vec<String>> {
         let mut errors = Vec::new();
         let mut s = base.clone();

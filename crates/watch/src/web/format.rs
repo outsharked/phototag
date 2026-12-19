@@ -29,6 +29,34 @@ pub fn duration(secs: i64) -> String {
     }
 }
 
+/// A count, shown with thousands separators: 31,790.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Num(pub i64);
+
+impl std::fmt::Display for Num {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let digits = self.0.unsigned_abs().to_string();
+        if self.0 < 0 {
+            f.write_str("-")?;
+        }
+        for (i, d) in digits.chars().enumerate() {
+            if i > 0 && (digits.len() - i).is_multiple_of(3) {
+                f.write_str(",")?;
+            }
+            write!(f, "{d}")?;
+        }
+        Ok(())
+    }
+}
+
+/// "32%"; "<1%" once something is done, and 100% only when all of it is.
+pub fn percent(done: i64, total: i64) -> String {
+    match done * 100 / total.max(1) {
+        0 if done > 0 => "<1%".into(),
+        p => format!("{p}%"),
+    }
+}
+
 /// Percent-encodes a query-string value.
 pub fn url_encode(s: &str) -> String {
     s.bytes()
@@ -61,6 +89,11 @@ mod tests {
         assert_eq!(duration(3 * 3600 + 20 * 60), "3 h 20 min");
         assert_eq!(duration(30 * 3600), "30 h");
         assert_eq!(duration(4 * 86400), "4 days");
+        let nums = [0, 999, 1000, 31790, 1234567, -1000].map(|n| Num(n).to_string());
+        assert_eq!(nums, ["0", "999", "1,000", "31,790", "1,234,567", "-1,000"]);
+        assert_eq!(percent(0, 0), "0%");
+        assert_eq!(percent(282, 46884), "<1%");
+        assert_eq!(percent(999, 1000), "99%");
         assert_eq!(url_encode("sea view/&é"), "sea%20view%2F%26%C3%A9");
         assert_eq!(file_name("/a/b/c.jpg"), "c.jpg");
     }

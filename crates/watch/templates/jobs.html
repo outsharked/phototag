@@ -1,0 +1,81 @@
+{% import "job_macros.html" as j %}
+<div class="jobs">
+{% if f.enabled && (f.groups.0 > 0 || f.to_review.0 > 0) || s.failed.0 > 0 || f.enabled && f.failed.0 > 0 %}
+<section class="job needs">
+  <strong>Needs you</strong>
+  {% if f.enabled %}
+  {% if f.groups.0 > 0 %}<a class="btn" href="/people#groups">Name {{ f.groups }} {% if f.groups.0 == 1 %}group{% else %}groups{% endif %} of faces</a>{% endif %}
+  {% if f.to_review.0 > 0 %}<a class="btn" href="/review">Review {{ f.to_review }} {% if f.to_review.0 == 1 %}match{% else %}matches{% endif %}</a>{% endif %}
+  {% endif %}
+  {% if s.failed.0 > 0 %}<a class="btn" href="/history?tab=failures">Look at {{ s.failed }} failed {% if s.failed.0 == 1 %}file{% else %}files{% endif %}</a>{% endif %}
+  {% if f.enabled && f.failed.0 > 0 %}<span class="bad">Names not written into {{ f.failed }} {% if f.failed.0 == 1 %}photo{% else %}photos{% endif %}, see below</span>{% endif %}
+</section>
+{% endif %}
+
+<section class="job">
+  <div class="job-head">
+    <h2><span class="dot {{ s.dot }}"></span>Tagging</h2>
+    <span class="job-state">
+      {% if s.paused %}<strong>Paused</strong> until you resume, restarts included
+      {% else if let Some(until) = s.quiet_until %}<strong>Quiet hours</strong> until {{ until }}. <a href="/config#schedule">Change</a>
+      {% else if s.dot == "done" %}Up to date
+      {% else %}{{ s.percent }}{% if let Some(p) = s.pace %}, {{ p }}{% endif %}{% endif %}
+    </span>
+    <span class="job-do">
+      {% if s.paused %}{% call j::act("/resume", "Resume tagging", "primary") %}{% endcall %}
+      {% else %}
+        {% if s.quiet_until.is_some() %}{% call j::act("/quiet/override", "Run now", "primary") %}{% endcall %}{% endif %}
+        {% if s.quiet_override_until.is_some() %}{% call j::act("/quiet/restore", "Quiet again", "") %}{% endcall %}{% endif %}
+        {% call j::act("/pause", "Pause tagging", "") %}{% endcall %}
+      {% endif %}
+    </span>
+  </div>
+  {% call j::bar(s.width, "Tagging") %}{% endcall %}
+  <div class="muted">{{ s.tagged }} tagged · {{ s.pending }} to do · <a href="/history?tab=failures">{{ s.failed }} failed, {{ s.skipped }} skipped</a> · {{ s.total }} files</div>
+  {% if !s.paused %}{% if let Some(until) = s.quiet_override_until %}<div class="muted">Quiet hours overridden until {{ until }}.</div>{% endif %}{% endif %}
+  {% if let Some(c) = s.current %}
+  <div class="now">
+    <a href="/photo/{{ c.id }}"><img src="/thumb/{{ c.id }}" loading="lazy" alt=""></a>
+    <span>Now: <a class="path" href="/photo/{{ c.id }}">{{ c.path }}</a> <span class="muted">({{ c.elapsed }})</span></span>
+  </div>
+  {% endif %}
+  {% if let Some(err) = s.last_error %}<div class="bad">Last error: {{ err }}</div>{% endif %}
+</section>
+
+{% if f.enabled %}
+<section class="job">
+  <div class="job-head">
+    <h2><span class="dot {{ f.dot }}"></span>Faces</h2>
+    <span class="job-state">
+      {% if f.paused %}<strong>Paused</strong> until you resume, restarts included
+      {% else if f.scanned.0 < f.photos.0 %}{{ f.percent }}, quiet hours or not: it doesn't use the GPU
+      {% else if f.to_write.0 > 0 %}Every photo looked at
+      {% else %}Up to date{% endif %}
+    </span>
+    <span class="job-do">
+      {% if f.paused %}{% call j::act("/faces/resume", "Resume faces", "primary") %}{% endcall %}
+      {% else if f.scanned.0 < f.photos.0 %}{% call j::act("/faces/pause", "Pause faces", "") %}{% endcall %}{% endif %}
+    </span>
+  </div>
+  {% call j::bar(f.width, "Faces") %}{% endcall %}
+  <div class="muted">Looked at {{ f.scanned }} of {{ f.photos }} photos · {{ f.faces }} faces found · {{ f.named }} named</div>
+  {% if f.to_write.0 > 0 %}<div class="muted">{{ f.writing }}.</div>{% endif %}
+  {% if let Some(e) = f.error %}<div class="bad">{{ e }}</div>{% endif %}
+  {% if f.failed.0 > 0 %}
+  <div class="row"><span class="bad">Names couldn't be written into {{ f.failed }} {% if f.failed.0 == 1 %}photo{% else %}photos{% endif %}.</span> {% call j::act("/faces/retry", "Try again", "") %}{% endcall %}</div>
+  <ul>{% for x in f.failures %}<li><a class="path" href="/photo/{{ x.file }}">{{ x.path }}</a> <span class="muted">{{ x.error }}</span></li>{% endfor %}</ul>
+  {% endif %}
+</section>
+{% endif %}
+
+<section class="job">
+  <div class="job-head">
+    <h2><span class="dot {% if s.feed_error.is_some() %}bad{% else if s.scan_running %}on{% else %}done{% endif %}"></span>Library scan</h2>
+    <span class="job-state">{% if s.scan_running %}Scanning…{% else %}Last scan: {{ s.scan_when }}{% endif %}</span>
+    <span class="job-do">{% if !s.scan_running %}{% call j::act("/scan", "Scan now", "") %}{% endcall %}{% endif %}</span>
+  </div>
+  {% if !s.scan_running %}{% if let Some(sum) = s.scan_summary %}<div class="muted">{{ sum }}</div>{% endif %}{% endif %}
+  {% if let Some(f) = s.feed %}<div class="muted">{{ f }}</div>{% endif %}
+  {% if let Some(e) = s.feed_error %}<div class="bad">Change feed error: {{ e }}</div>{% endif %}
+</section>
+</div>

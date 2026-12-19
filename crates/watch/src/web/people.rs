@@ -3,24 +3,25 @@
 use askama::Template;
 use axum::{
     extract::{Path, Query, State},
-    http::{header, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
     Router,
 };
 
 use super::{
-    file_name, html_escape, keywords_html, pager, render, url_encode, Pager, WebResult, WebState,
+    changed_status, file_name, html_escape, keywords_html, pager, percent, render, url_encode, Num,
+    Pager, WebResult, WebState,
 };
 use crate::faces::{FaceRow, FaceSource};
 use crate::index::Index;
-use crate::people::{parse_ids, FaceList, NamesFailure, Renamed};
+use crate::people::{parse_ids, FaceList, NamesFailure, PersonRow, Renamed};
 
 /// Faces on a page, and groups on the People page.
 const FACES_PER_PAGE: i64 = 120;
-const GROUPS_PER_PAGE: i64 = 20;
+const GROUPS_PER_PAGE: i64 = 24;
 /// Faces shown of each group there.
-const GROUP_SAMPLE: usize = 9;
+const GROUP_SAMPLE: usize = 8;
 
 pub fn routes() -> Router<WebState> {
     Router::new()
@@ -35,7 +36,6 @@ pub fn routes() -> Router<WebState> {
         .route("/face/{id}", get(face_image))
         .route("/photo/{id}/faces", get(in_photo))
         .route("/photo/{id}/faces/{action}", post(act_in_photo))
-        .route("/fragments/faces", get(status_fragment))
 }
 
 // ---------- shared views ----------
@@ -76,24 +76,46 @@ fn views(faces: &[FaceRow]) -> Vec<FaceView> {
     faces.iter().map(FaceView::from).collect()
 }
 
+/// Somebody to pick instead of typing the name.
+pub struct KnownName {
+    pub name: String,
+    /// The face to show next to it.
+    pub cover: Option<i64>,
+}
+
 /// Names to pick from, those with the most faces first.
-fn known_names(index: &Index) -> WebResult<Vec<String>> {
-    Ok(index.people()?.into_iter().map(|p| p.name).collect())
+fn known_names(index: &Index) -> WebResult<Vec<KnownName>> {
+    Ok(names_of(&index.people()?))
+}
+
+fn names_of(people: &[PersonRow]) -> Vec<KnownName> {
+    let known = |p: &PersonRow| KnownName {
+        name: p.name.clone(),
+        cover: p.cover,
+    };
+    people.iter().map(known).collect()
 }
 
 pub struct FacesStatusView {
     pub enabled: bool,
     pub paused: bool,
+    /// How it's going in a few words, and the colour of the dot in front of them.
+    pub line: String,
+    pub dot: &'static str,
     pub error: Option<String>,
-    pub scanned: i64,
-    pub photos: i64,
-    pub percent: i64,
-    pub faces: i64,
-    pub named: i64,
-    pub to_review: i64,
-    pub to_write: i64,
+    pub scanned: Num,
+    pub photos: Num,
+    pub percent: String,
+    /// For the bar.
+    pub width: i64,
+    pub faces: Num,
+    pub named: Num,
+    pub groups: Num,
+    pub to_review: Num,
+    pub to_write: Num,
+    pub writing: String,
     pub failures: Vec<NamesFailure>,
-    pub failed: i64,
+    pub failed: Num,
 }
 
 pub fn faces_status(st: &WebState) -> WebResult<FacesStatusView> {
@@ -102,31 +124,37 @@ pub fn faces_status(st: &WebState) -> WebResult<FacesStatusView> {
     let c = index.face_counts()?;
     let (paused, error) = st.service.faces_state();
     let failures = index.names_failures(settings.max_attempts, 5)?;
+    let to_write = Num(index.names_to_write(settings.max_attempts)?);
+    let percent = percent(c.scanned, c.photos);
+    let photos = if to_write.0 == 1 { "photo" } else { "photos" };
+    let writing = format!("Writing names into {to_write} {photos}");
+    let (line, dot) = if paused {
+        ("Faces paused".to_string(), "off")
+    } else if c.scanned < c.photos {
+        (format!("Faces {percent}"), "on")
+    } else if to_write.0 > 0 {
+        (writing.clone(), "on")
+    } else {
+        ("Faces up to date".to_string(), "done")
+    };
     Ok(FacesStatusView {
         enabled: settings.faces.enabled,
         paused,
+        line,
+        dot: if error.is_some() { "bad" } else { dot },
         error,
-        scanned: c.scanned,
-        photos: c.photos,
-        percent: c.scanned * 100 / c.photos.max(1),
-        faces: c.faces,
-        named: c.named,
-        to_review: c.suggested,
-        to_write: index.names_to_write(settings.max_attempts)?,
+        scanned: Num(c.scanned),
+        photos: Num(c.photos),
+        percent,
+        width: c.scanned * 100 / c.photos.max(1),
+        faces: Num(c.faces),
+        named: Num(c.named),
+        groups: Num(index.group_count()?),
+        to_review: Num(c.suggested),
+        to_write,
+        writing,
         failures: failures.items,
-        failed: failures.total,
-    })
-}
-
-#[derive(Template)]
-#[template(path = "faces_status.html")]
-struct StatusFragment {
-    f: FacesStatusView,
-}
-
-async fn status_fragment(State(st): State<WebState>) -> WebResult<Html<String>> {
-    render(StatusFragment {
-        f: faces_status(&st)?,
+        failed: Num(failures.total),
     })
 }
 
@@ -165,7 +193,7 @@ struct PeoplePage {
     nav: &'static str,
     f: FacesStatusView,
     people: Vec<PersonView>,
-    names: Vec<String>,
+    names: Vec<KnownName>,
     groups: Vec<GroupView>,
     group_total: i64,
     singles: i64,
@@ -182,7 +210,7 @@ async fn people(State(st): State<WebState>, Query(q): Query<PageQuery>) -> WebRe
     render(PeoplePage {
         nav: "people",
         f: faces_status(&st)?,
-        names: people.iter().map(|p| p.name.clone()).collect(),
+        names: names_of(&people),
         people: people
             .into_iter()
             .map(|p| PersonView {
@@ -225,7 +253,7 @@ struct PersonPage {
     id: i64,
     name: String,
     search: String,
-    names: Vec<String>,
+    names: Vec<KnownName>,
     suggested: Vec<FaceView>,
     suggested_total: i64,
     faces: Vec<FaceView>,
@@ -316,7 +344,7 @@ struct FacesPage {
     /// Whether the faces are ticked to begin with.
     ticked: bool,
     ignored: bool,
-    names: Vec<String>,
+    names: Vec<KnownName>,
     faces: Vec<FaceView>,
     total: i64,
     back: String,
@@ -412,7 +440,7 @@ pub struct ReviewView {
 struct ReviewPage {
     nav: &'static str,
     left: i64,
-    names: Vec<String>,
+    names: Vec<KnownName>,
     r: Option<ReviewView>,
 }
 
@@ -507,6 +535,7 @@ async fn apply(st: &WebState, action: &str, form: &FaceForm) -> Option<anyhow::R
 async fn act(
     State(st): State<WebState>,
     Path(action): Path<String>,
+    headers: HeaderMap,
     body: String,
 ) -> WebResult<Response> {
     match action.as_str() {
@@ -531,12 +560,16 @@ async fn act(
             };
             return Ok(match apply(&st, &action, &form).await {
                 None => StatusCode::NOT_FOUND.into_response(),
+                // The page takes the faces away itself, and needs no new one.
+                Some(Ok(())) if headers.contains_key("x-in-place") => {
+                    StatusCode::NO_CONTENT.into_response()
+                }
                 Some(Ok(())) => Redirect::to(form.back()).into_response(),
                 Some(Err(e)) => refused(e, form.back()),
             });
         }
     }
-    Ok(status_fragment(State(st)).await?.into_response())
+    changed_status(st).await
 }
 
 // ---------- in a photo ----------
@@ -546,7 +579,7 @@ async fn act(
 struct PhotoFaces {
     id: i64,
     faces: Vec<FaceView>,
-    names: Vec<String>,
+    names: Vec<KnownName>,
     error: Option<String>,
 }
 

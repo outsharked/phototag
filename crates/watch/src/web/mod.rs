@@ -20,8 +20,11 @@ use crate::settings::{Overrides, SettingsForm};
 mod format;
 mod people;
 mod thumbs;
-pub use format::{ago, duration, file_name, url_encode};
+pub use format::{ago, duration, file_name, percent, url_encode, Num};
 use thumbs::{Kind, Thumbnailer, PLACEHOLDER_SVG};
+
+/// Added to the addresses of scripts and styles, so a new version isn't mixed with cached old ones.
+pub const ASSETS: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Clone)]
 pub struct WebState {
@@ -43,6 +46,8 @@ pub fn router(state: WebState) -> Router {
     Router::new()
         .route("/", get(dashboard))
         .route("/fragments/status", get(status_fragment))
+        .route("/fragments/activity", get(activity_fragment))
+        .route("/fragments/events", get(events_fragment))
         .route("/pause", post(pause))
         .route("/resume", post(resume))
         .route("/quiet/override", post(override_quiet))
@@ -50,6 +55,7 @@ pub fn router(state: WebState) -> Router {
         .route("/scan", post(scan))
         .route("/config", get(config_page).post(save_config))
         .route("/config/reset", post(reset_config))
+        .route("/config/reset/{field}", post(reset_field))
         .route("/history", get(history))
         .route("/search", get(search))
         .route("/retry/{id}", post(retry))
@@ -62,6 +68,7 @@ pub fn router(state: WebState) -> Router {
         .route("/assets/htmx.min.js", get(htmx_js))
         .route("/assets/style.css", get(style_css))
         .route("/assets/faces.js", get(faces_js))
+        .route("/assets/app.js", get(app_js))
         .merge(people::routes())
         .route("/favicon.ico", get(favicon))
         .route("/apple-touch-icon.png", get(touch_icon))
@@ -113,14 +120,19 @@ pub struct CurrentView {
 }
 
 pub struct StatusView {
-    pub tagged: i64,
-    pub pending: i64,
-    pub failed: i64,
-    pub skipped: i64,
-    pub total: i64,
-    pub percent: i64,
-    pub rate: String,
-    pub eta: String,
+    /// How it's going in a few words, and the colour of the dot in front of them.
+    pub line: String,
+    pub dot: &'static str,
+    pub tagged: Num,
+    pub pending: Num,
+    pub failed: Num,
+    pub skipped: Num,
+    pub total: Num,
+    pub percent: String,
+    /// For the bar.
+    pub width: i64,
+    /// "12 days left at 110 an hour".
+    pub pace: Option<String>,
     pub paused: bool,
     /// In quiet hours: when they end.
     pub quiet_until: Option<String>,
@@ -140,6 +152,8 @@ pub struct EventView {
     pub when: String,
     pub kind: String,
     pub file_id: Option<i64>,
+    /// The file's name, where the list is about more than one file.
+    pub file: Option<String>,
     pub detail: String,
 }
 
@@ -147,10 +161,25 @@ impl From<&Event> for EventView {
     fn from(e: &Event) -> Self {
         EventView {
             when: ago(e.at, now()),
-            kind: e.kind.clone(),
+            kind: match e.kind.as_str() {
+                "people" => "people:".to_string(),
+                kind => kind.to_string(),
+            },
             file_id: e.file_id,
-            detail: e.detail.clone().unwrap_or_default(),
+            file: None,
+            detail: e.detail.as_deref().map(event_detail).unwrap_or_default(),
         }
+    }
+}
+
+/// Events keep how long something took as "37843 ms"; nobody wants to read that.
+fn event_detail(detail: &str) -> String {
+    match detail
+        .strip_suffix(" ms")
+        .and_then(|n| n.parse::<i64>().ok())
+    {
+        Some(ms) => format!("took {}", duration((ms + 500) / 1000)),
+        None => detail.to_string(),
     }
 }
 
@@ -158,32 +187,40 @@ fn status_view(service: &Service) -> WebResult<StatusView> {
     let st = service.status()?;
     let c = &st.counts;
     let done = c.tagged + c.skipped;
-    let percent = if c.total() > 0 {
-        done * 100 / c.total()
-    } else {
-        0
-    };
     let remaining = c.pending + c.failed;
-    let eta = if remaining == 0 {
-        "—".to_string()
-    } else {
-        match st.tagged_per_hour {
-            Some(r) if r > 0 => duration(remaining * 3600 / r),
-            _ => "?".to_string(),
-        }
-    };
+    // Known once enough has been tagged lately.
+    let eta = st
+        .tagged_per_hour
+        .filter(|r| *r > 0 && remaining > 0)
+        .map(|r| (duration(remaining * 3600 / r), Num(r)));
     let t = now();
+    let percent = percent(done, c.total());
+    let (line, dot) = if st.paused {
+        ("Tagging paused".to_string(), "off")
+    } else if let Some(until) = &st.quiet_until {
+        (format!("Tagging quiet until {until}"), "off")
+    } else if c.pending == 0 && st.current.is_none() {
+        ("Tagging up to date".to_string(), "done")
+    } else if let Some((left, _)) = &eta {
+        (format!("Tagging {percent} · {left} left"), "on")
+    } else {
+        (format!("Tagging {percent}"), "on")
+    };
     Ok(StatusView {
-        tagged: c.tagged,
-        pending: c.pending,
-        failed: c.failed,
-        skipped: c.skipped,
-        total: c.total(),
+        line,
+        dot: if st.last_worker_error.is_some() {
+            "bad"
+        } else {
+            dot
+        },
+        tagged: Num(c.tagged),
+        pending: Num(c.pending),
+        failed: Num(c.failed),
+        skipped: Num(c.skipped),
+        total: Num(c.total()),
         percent,
-        rate: st
-            .tagged_per_hour
-            .map_or_else(|| "—".to_string(), |r| r.to_string()),
-        eta,
+        width: done * 100 / c.total().max(1),
+        pace: eta.map(|(left, rate)| format!("{left} left at {rate} an hour")),
         paused: st.paused,
         quiet_until: st.quiet_until,
         quiet_override_until: st.quiet_override_until,
@@ -224,53 +261,101 @@ struct DashboardPage {
     events: Vec<EventView>,
 }
 
+/// Everything that goes on in the background, with its controls: on the dashboard, and in the
+/// panel behind the header's activity line.
 #[derive(Template)]
-#[template(path = "status.html")]
-struct StatusFragment {
+#[template(path = "jobs.html")]
+struct JobsFragment {
     s: StatusView,
+    f: people::FacesStatusView,
+}
+
+/// The activity line in the header of every page, and the panel behind it.
+#[derive(Template)]
+#[template(path = "activity.html")]
+struct ActivityFragment {
+    s: StatusView,
+    f: people::FacesStatusView,
+}
+
+#[derive(Template)]
+#[template(path = "events.html")]
+struct EventsFragment {
+    events: Vec<EventView>,
+}
+
+fn recent_events(index: &crate::index::Index) -> WebResult<Vec<EventView>> {
+    let mut views = Vec::new();
+    for e in index.recent_events(15)? {
+        let mut view = EventView::from(&e);
+        if let Some(id) = e.file_id {
+            view.file = index.file(id)?.map(|f| file_name(&f.path));
+        }
+        views.push(view);
+    }
+    Ok(views)
 }
 
 async fn dashboard(State(st): State<WebState>) -> WebResult<Html<String>> {
-    let events = st.service.index.recent_events(15)?;
     render(DashboardPage {
         nav: "dashboard",
         s: status_view(&st.service)?,
         f: people::faces_status(&st)?,
-        events: events.iter().map(EventView::from).collect(),
+        events: recent_events(&st.service.index)?,
     })
 }
 
 async fn status_fragment(State(st): State<WebState>) -> WebResult<Html<String>> {
-    render(StatusFragment {
+    render(JobsFragment {
         s: status_view(&st.service)?,
+        f: people::faces_status(&st)?,
     })
 }
 
-async fn pause(State(st): State<WebState>) -> WebResult<Html<String>> {
+async fn activity_fragment(State(st): State<WebState>) -> WebResult<Html<String>> {
+    render(ActivityFragment {
+        s: status_view(&st.service)?,
+        f: people::faces_status(&st)?,
+    })
+}
+
+async fn events_fragment(State(st): State<WebState>) -> WebResult<Html<String>> {
+    render(EventsFragment {
+        events: recent_events(&st.service.index)?,
+    })
+}
+
+/// The state after a button was pressed; the page's other views of it are told to refresh.
+async fn changed_status(st: WebState) -> WebResult<Response> {
+    let html = status_fragment(State(st)).await?;
+    Ok(([("HX-Trigger", "activity")], html).into_response())
+}
+
+async fn pause(State(st): State<WebState>) -> WebResult<Response> {
     st.service.pause();
-    status_fragment(State(st)).await
+    changed_status(st).await
 }
 
-async fn resume(State(st): State<WebState>) -> WebResult<Html<String>> {
+async fn resume(State(st): State<WebState>) -> WebResult<Response> {
     st.service.resume();
-    status_fragment(State(st)).await
+    changed_status(st).await
 }
 
-async fn override_quiet(State(st): State<WebState>) -> WebResult<Html<String>> {
+async fn override_quiet(State(st): State<WebState>) -> WebResult<Response> {
     st.service.override_quiet(jiff::Zoned::now().datetime());
-    status_fragment(State(st)).await
+    changed_status(st).await
 }
 
-async fn restore_quiet(State(st): State<WebState>) -> WebResult<Html<String>> {
+async fn restore_quiet(State(st): State<WebState>) -> WebResult<Response> {
     st.service.end_quiet_override();
-    status_fragment(State(st)).await
+    changed_status(st).await
 }
 
-async fn scan(State(st): State<WebState>) -> WebResult<Html<String>> {
+async fn scan(State(st): State<WebState>) -> WebResult<Response> {
     st.service.request_scan();
     // Give the scheduler a moment to flag the scan as running.
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-    status_fragment(State(st)).await
+    changed_status(st).await
 }
 
 // ---------- shared views ----------
@@ -498,16 +583,17 @@ async fn search(
 
 // ---------- config ----------
 
-pub struct Sources {
-    pub roots: &'static str,
-    pub extensions: &'static str,
-    pub media_extensions: &'static str,
-    pub ignore: &'static str,
-    pub scan_interval: &'static str,
-    pub max_attempts: &'static str,
-    pub server_url: &'static str,
-    pub quiet_hours: &'static str,
-    pub faces: &'static str,
+/// Which settings were changed here and so differ from the config file.
+pub struct Changed {
+    pub roots: bool,
+    pub extensions: bool,
+    pub media_extensions: bool,
+    pub ignore: bool,
+    pub scan_interval: bool,
+    pub max_attempts: bool,
+    pub server_url: bool,
+    pub quiet_hours: bool,
+    pub faces: bool,
 }
 
 #[derive(Template)]
@@ -515,7 +601,7 @@ pub struct Sources {
 struct ConfigPage {
     nav: &'static str,
     form: SettingsForm,
-    src: Sources,
+    changed: Changed,
     has_overrides: bool,
     errors: Vec<String>,
     message: Option<&'static str>,
@@ -547,27 +633,20 @@ async fn config_view(
     let base = st.service.base_settings();
     let current = st.service.settings();
     let o = Overrides::diff(base, &current);
-    let src = |changed: bool| {
-        if changed {
-            "changed here"
-        } else {
-            "from the config file"
-        }
-    };
     render(ConfigPage {
         nav: "config",
-        src: Sources {
-            roots: src(o.roots.is_some()),
-            extensions: src(o.extensions.is_some()),
-            media_extensions: src(o.media_extensions.is_some()),
-            ignore: src(o.ignore.is_some()),
-            scan_interval: src(o.scan_interval_secs.is_some()),
-            max_attempts: src(o.max_attempts.is_some()),
-            server_url: src(o.server_url.is_some()),
-            quiet_hours: src(o.quiet_hours.is_some()),
-            faces: src(o.faces_enabled.is_some()
+        changed: Changed {
+            roots: o.roots.is_some(),
+            extensions: o.extensions.is_some(),
+            media_extensions: o.media_extensions.is_some(),
+            ignore: o.ignore.is_some(),
+            scan_interval: o.scan_interval_secs.is_some(),
+            max_attempts: o.max_attempts.is_some(),
+            server_url: o.server_url.is_some(),
+            quiet_hours: o.quiet_hours.is_some(),
+            faces: o.faces_enabled.is_some()
                 || o.faces_auto_threshold.is_some()
-                || o.faces_suggest_threshold.is_some()),
+                || o.faces_suggest_threshold.is_some(),
         },
         local_time: jiff::Zoned::now().strftime("%a %H:%M %Z").to_string(),
         has_overrides: o != Overrides::default(),
@@ -609,6 +688,25 @@ async fn reset_config(State(st): State<WebState>) -> WebResult<Html<String>> {
         Some("Back to the config file's values."),
     )
     .await
+}
+
+/// Puts one setting back to what the config file says. What else was typed stays in the form,
+/// unsaved.
+async fn reset_field(
+    State(st): State<WebState>,
+    Path(field): Path<String>,
+    axum::Form(mut form): axum::Form<SettingsForm>,
+) -> WebResult<Response> {
+    let base = st.service.base_settings();
+    let mut s = st.service.settings();
+    if !form.reset(&field, base, &mut s) {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    }
+    st.service.save_settings(s)?;
+    let message = Some("Back to the config file's value. Other changes on this page aren't saved until you save them.");
+    Ok(config_view(&st, form, Vec::new(), message)
+        .await?
+        .into_response())
 }
 
 // ---------- photo page ----------
@@ -900,6 +998,16 @@ async fn faces_js() -> impl IntoResponse {
             (header::CACHE_CONTROL, "public, max-age=3600"),
         ],
         include_bytes!("../../assets/faces.js").as_slice(),
+    )
+}
+
+async fn app_js() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "text/javascript"),
+            (header::CACHE_CONTROL, "public, max-age=3600"),
+        ],
+        include_bytes!("../../assets/app.js").as_slice(),
     )
 }
 

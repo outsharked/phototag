@@ -1,0 +1,11 @@
+{% if events.is_empty() %}<p class="muted">Nothing yet.</p>{% else %}
+<ul class="events">
+  {% for e in events %}
+  <li>
+    {% if let Some(id) = e.file_id %}<a href="/photo/{{ id }}" tabindex="-1" aria-hidden="true"><img src="/thumb/{{ id }}" loading="lazy" alt=""></a>{% else %}<span class="noimg"></span>{% endif %}
+    <span class="event">{% if let Some(id) = e.file_id %}<a href="/photo/{{ id }}">{% if let Some(n) = e.file %}{{ n }}{% else %}photo{% endif %}</a> {% endif %}{{ e.kind }}{% if !e.detail.is_empty() %} <span class="muted">{{ e.detail }}</span>{% endif %}</span>
+    <span class="muted when">{{ e.when }}</span>
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}

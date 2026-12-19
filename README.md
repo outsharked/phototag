@@ -148,14 +148,14 @@ program are followed.
 
 In the UI, turn it on under Config, then go to **People**:
 
-- Name a group of look-alike faces, or open it first to untick strays. Pick
-  somebody known or type a new name.
+- Name a group of look-alike faces, or open it first to untick strays. Click
+  the name box to pick somebody known, or type a new name.
 - **Review** asks about matches phototag isn't sure of, one at a time.
 - A person's page shows all their faces, to correct, rename or merge.
 - A photo's page shows the faces in it, each with its name.
 
 Every name given is matched against the faces still without one, so a few go
-a long way. The similarity needed to name or suggest is under Config too.
+a long way. How sure phototag must be to name or suggest is under Config too.
 
 Embeddings stay in the index, which is never sent anywhere. To get rid of
 them, turn faces off and delete the index: the rest of it is rebuilt from the
@@ -193,8 +193,8 @@ listen address (default `0.0.0.0:8081`), how often the roots are rescanned
 - **tags** queued files one at a time, newest first: pending files, then
   failures with attempts left. A file `phototag-server` can't decode (HTTP
   422, e.g. HEIC) is marked *skipped*, not retried;
-- **serves the UI**: a dashboard (progress, rate, ETA, pause/resume, scan
-  now, recent activity), history of tagged photos and of failures (with
+- **serves the UI**: what goes on in the background in the header of every
+  page (click it for details and to pause or resume), a dashboard, history of tagged photos and of failures (with
   retry), a page per photo (preview, keywords by source, add/remove,
   re-tag), keyword search, and a config page.
 

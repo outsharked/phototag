@@ -7,8 +7,10 @@
 <link rel="icon" href="/favicon.ico?v=2" sizes="any">
 <link rel="icon" href="/icon-32.png?v=2" type="image/png" sizes="32x32">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=2">
-<link rel="stylesheet" href="/assets/style.css">
+<link rel="stylesheet" href="/assets/style.css?v={{ crate::web::ASSETS }}">
+<meta name="color-scheme" content="light dark">
 <script src="/assets/htmx.min.js" defer></script>
+<script src="/assets/app.js?v={{ crate::web::ASSETS }}" defer></script>
 </head>
 <body>
 <header>
@@ -20,6 +22,13 @@
     <a href="/people" {% if nav == "people" %}class="on"{% endif %}>People</a>
     <a href="/config" {% if nav == "config" %}class="on"{% endif %}>Config</a>
   </nav>
+  <div id="activity" hx-get="/fragments/activity" hx-trigger="load, every 5s [!document.hidden], activity from:body" hx-swap="none">
+    <details>
+      <summary title="What's going on in the background"><span id="activity-line"></span></summary>
+      <div id="activity-panel"></div>
+    </details>
+    <span id="activity-needs"></span>
+  </div>
 </header>
 <main>
 {% block content %}{% endblock %}
